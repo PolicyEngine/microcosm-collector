@@ -227,7 +227,7 @@ test("sources exits 2 for a build whose tree the store does not hold", async () 
 test("sources needs a known country and a build ID", async () => {
   const store = new InMemoryBlobStore();
 
-  expect((await runCommand(["sources", "fr", BUILD_ID], store)).exitCode).toBe(1);
+  expect((await runCommand(["sources", "nz", BUILD_ID], store)).exitCode).toBe(1);
   expect((await runCommand(["sources", "us", "../manifest"], store)).exitCode).toBe(1);
 });
 
@@ -386,7 +386,7 @@ test("the command needs its token, a known action and a well-formed request", as
 
   expect((await runCommand(["list", "us"], store, {})).exitCode).toBe(1);
   expect((await runCommand(["unknown"], store)).exitCode).toBe(1);
-  expect((await runCommand(["list", "fr"], store)).exitCode).toBe(1);
+  expect((await runCommand(["list", "nz"], store)).exitCode).toBe(1);
   expect((await runCommand(["store", badBuild], store)).exitCode).toBe(1);
   expect((await runCommand(["store", unknownFile], store)).exitCode).toBe(1);
   expect((await runCommand(["store", repeatedFile], store)).exitCode).toBe(1);

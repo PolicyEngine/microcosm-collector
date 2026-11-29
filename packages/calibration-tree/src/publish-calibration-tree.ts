@@ -35,6 +35,7 @@ import {
   countryPointerPath,
   countryRegistration,
   isCountry,
+  releaseRepositoryCountries,
   selectableCountries,
   type MicrocosmCountry,
 } from "./countries";
@@ -249,6 +250,13 @@ export function parsePublisherOptions(argv: string[]): PublisherOptions {
   const countryValue = values.get("--country") ?? "us";
   if (!isCountry(countryValue) || !selectableCountries().includes(countryValue)) {
     throw new Error(`Unknown calibration country ${countryValue}.`);
+  }
+  // A cross-dataset-only registration names its bundle dataset, not a release
+  // repository, so it has no calibration tree to publish.
+  if (!releaseRepositoryCountries().includes(countryValue)) {
+    throw new Error(
+      `${countryValue} has no calibration releases to publish: it is registered for cross-dataset results only.`,
+    );
   }
   const selectedModes = [
     flags.has("--latest"),

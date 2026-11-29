@@ -88,7 +88,8 @@ test("a country parameter names its own country or is not configured, never US b
   expect(countryParam("uk")).toEqual({ configured: true, country: "uk", explicit: true });
   expect(countryParam("us")).toEqual({ configured: true, country: "us", explicit: true });
   expect(countryParam("BE")).toEqual({ configured: false, requested: "BE" });
-  expect(countryParam("fr")).toEqual({ configured: false, requested: "fr" });
+  expect(countryParam("fr")).toEqual({ configured: true, country: "fr", explicit: true });
+  expect(countryParam("FR")).toEqual({ configured: false, requested: "FR" });
   expect(countryParam("nz")).toEqual({ configured: false, requested: "nz" });
   expect(countryParam(null)).toEqual({ configured: true, country: "us", explicit: false });
 });

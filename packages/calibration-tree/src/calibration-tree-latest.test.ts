@@ -388,7 +388,7 @@ const REFUSED_REQUESTS: Array<[string, unknown]> = [
   ["not an object", ["uk", `${RELEASE}/${OLDER_BUILD}`]],
   ["an unknown field", { ...OLDER_REQUEST, makeLatest: true }],
   ["no release ID", { country: "uk" }],
-  ["a country not registered", { country: "fr", releaseId: `${RELEASE}/${OLDER_BUILD}` }],
+  ["a country not registered", { country: "nz", releaseId: `${RELEASE}/${OLDER_BUILD}` }],
   ["a release without a build", { country: "uk", releaseId: RELEASE }],
   ["three segments", { country: "uk", releaseId: `${RELEASE}/${OLDER_BUILD}/extra` }],
   ["a segment that leaves its folder", { country: "uk", releaseId: `../${OLDER_BUILD}` }],

@@ -14,7 +14,9 @@ import {
   isCountry,
   isCountryCapability,
   isCountryNotConfiguredBody,
+  isCrossDatasetOnly,
   isSelectableCountry,
+  releaseRepositoryCountries,
   resolveRegisteredRepository,
   resolveRegisteredStagingRepository,
   selectableCountries,
@@ -105,7 +107,7 @@ test("keeps the live registrations on their published repositories and labels", 
 });
 
 test("selectable countries follow registry order and exclude fixtures", () => {
-  expect(selectableCountries()).toEqual(["us", "uk", "be"]);
+  expect(selectableCountries()).toEqual(["us", "uk", "be", "es", "fr", "ie", "lt", "nl"]);
   expect(countryRegistration("zz").fixture).toBe(true);
   expect(countryRegistration("am").fixture).toBe(true);
   expect(selectableCountries()).not.toContain("zz");
@@ -161,7 +163,8 @@ test("a country parameter is exact; only its absence selects the registry defaul
   // The production report (2026-10-20): ?country=nz served the US release.
   expect(countryParam("nz")).toEqual({ configured: false, requested: "nz" });
   expect(countryParam("BE")).toEqual({ configured: false, requested: "BE" });
-  expect(countryParam("fr")).toEqual({ configured: false, requested: "fr" });
+  expect(countryParam("fr")).toEqual({ configured: true, country: "fr", explicit: true });
+  expect(countryParam("FR")).toEqual({ configured: false, requested: "FR" });
   expect(countryParam(" us")).toEqual({ configured: false, requested: " us" });
   expect(countryParam("constructor")).toEqual({ configured: false, requested: "constructor" });
   expect(countryParam("__proto__")).toEqual({ configured: false, requested: "__proto__" });
@@ -252,6 +255,74 @@ test("capability gates read the registration", () => {
   expect(isCountryCapability("staging")).toBe(true);
   expect(isCountryCapability("dashboard_admin")).toBe(false);
   expect(isCountryCapability(7)).toBe(false);
+});
+
+// The EU countries whose only page is the cross-dataset comparison of
+// EUROMOD's published EU-SILC-based totals with Chronicle facts.
+const CROSS_DATASET_ONLY = ["es", "fr", "ie", "lt", "nl"] as const;
+
+test("cross-dataset-only countries name the public bundle dataset and no Microcosm build", () => {
+  const labels: Record<(typeof CROSS_DATASET_ONLY)[number], string> = {
+    es: "Spain",
+    fr: "France",
+    ie: "Ireland",
+    lt: "Lithuania",
+    nl: "Netherlands",
+  };
+  for (const country of CROSS_DATASET_ONLY) {
+    expect(countryRegistration(country)).toEqual({
+      repo: "policyengine/microcosm-evaluation",
+      revision: "main",
+      label: labels[country],
+      dataset_label: `${labels[country]} (no Microcosm build)`,
+      geography: labels[country],
+      geography_id: null,
+      visibility: "public",
+      capabilities: ["cross_dataset"],
+      cross_dataset_only: true,
+    });
+    expect(isCrossDatasetOnly(country)).toBe(true);
+    expect(isSelectableCountry(country)).toBe(true);
+    expect(countryParam(country)).toEqual({ configured: true, country, explicit: true });
+    expect(new CountryNotConfiguredError(country).reason).toBe("no_published_release");
+  }
+});
+
+test("every selectable country except the cross-dataset-only ones is a release repository country", () => {
+  expect(releaseRepositoryCountries()).toEqual(["us", "uk", "be"]);
+  for (const country of selectableCountries()) {
+    expect(releaseRepositoryCountries().includes(country), country).toBe(
+      !isCrossDatasetOnly(country),
+    );
+  }
+  // Fixtures are never release repository countries, whatever they declare.
+  expect(releaseRepositoryCountries()).not.toContain("zz");
+  expect(releaseRepositoryCountries()).not.toContain("am");
+});
+
+test("a cross-dataset-only registration has the cross-dataset page alone and no release settings", () => {
+  // Its `repo` is a bundle dataset, so nothing may override it as a release
+  // repository, resolve a pointer in it or read staging runs from it.
+  for (const country of COUNTRIES) {
+    if (!isCrossDatasetOnly(country)) continue;
+    const registration = countryRegistration(country);
+    expect(registration.capabilities, country).toEqual(["cross_dataset"]);
+    expect(registration.repo, country).toBe("policyengine/microcosm-evaluation");
+    expect(registration.repo_env, country).toBeUndefined();
+    expect(registration.revision_env, country).toBeUndefined();
+    expect(registration.pointer_path, country).toBeUndefined();
+    expect(registration.staging, country).toBeUndefined();
+    expect(registration.fixture, country).toBeUndefined();
+    expect(resolveRegisteredStagingRepository(country, {}), country).toBeNull();
+  }
+  // A registration's capabilities never make it cross-dataset-only on their
+  // own: a Microcosm country registered before its first release keeps its
+  // release repository.
+  for (const country of COUNTRIES) {
+    if (!isCrossDatasetOnly(country)) {
+      expect(countryRegistration(country).cross_dataset_only, country).toBeUndefined();
+    }
+  }
 });
 
 test("only the UK resolves its current release through a line pointer", () => {
