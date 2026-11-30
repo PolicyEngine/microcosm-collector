@@ -248,28 +248,41 @@ not send yet.
 
 ### The emitter's earlier Orrery publication roles
 
-The emitter's direct Orrery upload to microcosm-runs, which a later emitter
-change removes, uses another set of roles: emitter#22's `PublicationFileRole`.
-When that change submits a queued upload from that path as `orrery-inputs`,
-its files map like this:
-
-| `PublicationFileRole` | File | Contract role |
-|---|---|---|
-| `schema` | `graph.schema.json` | `schema` |
-| `upstream` | `upstream-<sha256>.json` | `upstream` |
-| `index` | `execution.evidence.json` | `evidence` |
-| `declaration` | `evidence-<phase>-graph.json` | `evidence` |
-| `manifest` | `evidence-<phase>-manifest.json` | `evidence` |
-| `binding` | `evidence-<phase>-binding.json` | `evidence` |
-| `summaries` | `evidence-<phase>-summaries.json` | `evidence` |
-| `graph` | `graph.orrery.json` | none: the collector projects its own graph file (see "Orrery graph files") |
+Emitters before 0.20.0 also uploaded Orrery documents directly to
+microcosm-runs, with another set of roles: emitter#22's
+`PublicationFileRole`. Emitter 0.20.0 (emitter#105) removes that upload.
+Uploads it had queued stay in the emitter's event queue file, each with its
+files preserved in the attempt's `orrery-publication` directory, and
+`microcosm-emitter resubmit-queued-graphs --python <interpreter>` re-submits
+them as `orrery-inputs` submissions, where `--python` is the interpreter of a
+Microcosm checkout's environment. The emitter's README describes its options,
+the status it records for each upload and its exit codes.
 
 That path has no execution overlay role: before microcosm#1295, the overlay
-existed only inside `graph.orrery.json`. A queued upload can therefore become
-an `orrery-inputs` submission only once its overlay exists as
-`graph.execution.json`. How the emitter obtains the overlay is decided in
-that change. The only schema submitted without an overlay is a reconstructed
-one (see "Reconstructed schemas"), which that path never queued.
+existed only inside `graph.orrery.json`, so no preserved directory holds a
+`graph.execution.json`. For each queued upload, the emitter runs Microcosm's
+inputs command (`python -m microcosm.build.uk_runtime.orrery_inputs`), which
+computes the overlay from the preserved `graph.schema.json` and evidence
+index (`execution.evidence.json`) with the build's content store, the graph
+store three directories above the preserved directory. The emitter submits
+only the files that command writes:
+
+| `PublicationFileRole` | File | In the re-submission |
+|---|---|---|
+| `schema` | `graph.schema.json` | sent as `schema`, as the inputs command writes it |
+| `upstream` | `upstream-<sha256>.json` | sent as `upstream`, as the inputs command writes them |
+| `index` | `execution.evidence.json` | read by the inputs command to compute the `execution_overlay` it writes (`graph.execution.json`); not sent |
+| `declaration`, `manifest`, `binding`, `summaries` | `evidence-<phase>-{graph,manifest,binding,summaries}.json` | not sent |
+| `graph` | `graph.orrery.json` | not sent: the collector projects its own graph file (see "Orrery graph files") |
+
+The submission has `provenance.huggingface` `null`, the build and run IDs the
+attempt's `request.json` records, country `UK`, `licensed_data` `true` and
+`release` `null`. An upload whose build recorded no evidence index has no
+overlay and is not re-submitted: the only schema submitted without an overlay
+is a reconstructed one (see "Reconstructed schemas"), which that path never
+queued. The emitter doesn't check whether the collector already holds a
+document for the build, so re-submitting a build the collector rebuilt from
+its staged bundle gives it a second document, which becomes current.
 
 ## Limits
 
