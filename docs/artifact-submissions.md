@@ -266,7 +266,8 @@ the preserved `graph.schema.json` and evidence index
 (`execution.evidence.json`), the per-phase evidence files the index lists,
 and the build's content store, the graph store three directories above the
 preserved directory. The command checks each evidence file's SHA-256 and
-refuses summaries that carry a target row's figures; the emitter then
+refuses summaries that carry a target row's figures or a check's failure
+lines; the emitter then
 records the upload as not re-submitted. The emitter submits only the files
 that command writes:
 
@@ -290,8 +291,8 @@ The emitter doesn't check whether the collector already holds a document
 for the build. The collector's own projections of past builds (the README's
 "Projecting past builds again") are recorded with country code `GB`, and a
 build is a country code and a build ID (the README's "Serving Orrery graph
-files"), so a re-submitted build the collector also projected has two
-documents, each current for its own country code.
+files"), so a re-submission never replaces the collector's projection of
+the same build: both documents stay current.
 
 ## Limits
 
