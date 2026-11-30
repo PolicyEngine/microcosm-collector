@@ -1,3 +1,10 @@
+## [0.31.1] - 2026-11-30
+
+### Changed
+
+- `docs/artifact-submissions.md` ("Reconstructed schemas") now names the emitter's `microcosm-emitter backfill-orrery <dir>` command (emitter#103) as the client that submits reconstructed schemas, in place of saying the emitter doesn't send them.
+
+
 ## [0.31.0] - 2026-11-27
 
 ### Added
