@@ -248,41 +248,50 @@ not send yet.
 
 ### The emitter's earlier Orrery publication roles
 
-Emitters before 0.20.0 also uploaded Orrery documents directly to
-microcosm-runs, with another set of roles: emitter#22's
-`PublicationFileRole`. Emitter 0.20.0 (emitter#105) removes that upload.
-Uploads it had queued stay in the emitter's event queue file, each with its
-files preserved in the attempt's `orrery-publication` directory, and
-`microcosm-emitter resubmit-queued-graphs --python <interpreter>` re-submits
-them as `orrery-inputs` submissions, where `--python` is the interpreter of a
-Microcosm checkout's environment. The emitter's README describes its options,
-the status it records for each upload and its exit codes.
+Emitters before 0.20.0 also queued Orrery uploads for microcosm-runs, with
+another set of roles: emitter#22's `PublicationFileRole`. Emitter 0.20.0
+(emitter#105) removes that upload. The uploads earlier emitters queued stay
+in the emitter's event queue file, each with its files preserved in the
+attempt's `orrery-publication` directory, and `microcosm-emitter
+resubmit-queued-graphs --python <interpreter>` re-submits them as
+`orrery-inputs` submissions, where `--python` is the interpreter of a
+Microcosm checkout's environment. The emitter's README describes its
+options, the status it records for each upload and its exit codes.
 
-That path has no execution overlay role: before microcosm#1295, the overlay
-existed only inside `graph.orrery.json`, so no preserved directory holds a
-`graph.execution.json`. For each queued upload, the emitter runs Microcosm's
-inputs command (`python -m microcosm.build.uk_runtime.orrery_inputs`), which
-computes the overlay from the preserved `graph.schema.json` and evidence
-index (`execution.evidence.json`) with the build's content store, the graph
-store three directories above the preserved directory. The emitter submits
-only the files that command writes:
+`PublicationFileRole` has no execution overlay role, so no preserved
+directory holds a `graph.execution.json`. For each queued upload, the
+emitter runs Microcosm's inputs command (`python -m
+microcosm.build.uk_runtime.orrery_inputs`), which computes the overlay from
+the preserved `graph.schema.json` and evidence index
+(`execution.evidence.json`), the per-phase evidence files the index lists,
+and the build's content store, the graph store three directories above the
+preserved directory. The command checks each evidence file's SHA-256 and
+refuses summaries that carry a target row's figures; the emitter then
+records the upload as not re-submitted. The emitter submits only the files
+that command writes:
 
 | `PublicationFileRole` | File | In the re-submission |
 |---|---|---|
 | `schema` | `graph.schema.json` | sent as `schema`, as the inputs command writes it |
 | `upstream` | `upstream-<sha256>.json` | sent as `upstream`, as the inputs command writes them |
 | `index` | `execution.evidence.json` | read by the inputs command to compute the `execution_overlay` it writes (`graph.execution.json`); not sent |
-| `declaration`, `manifest`, `binding`, `summaries` | `evidence-<phase>-{graph,manifest,binding,summaries}.json` | not sent |
+| `declaration`, `manifest`, `binding`, `summaries` | `evidence-<phase>-{graph,manifest,binding,summaries}.json` | read by the inputs command through the index; not sent |
 | `graph` | `graph.orrery.json` | not sent: the collector projects its own graph file (see "Orrery graph files") |
 
-The submission has `provenance.huggingface` `null`, the build and run IDs the
-attempt's `request.json` records, country `UK`, `licensed_data` `true` and
-`release` `null`. An upload whose build recorded no evidence index has no
-overlay and is not re-submitted: the only schema submitted without an overlay
-is a reconstructed one (see "Reconstructed schemas"), which that path never
-queued. The emitter doesn't check whether the collector already holds a
-document for the build, so re-submitting a build the collector rebuilt from
-its staged bundle gives it a second document, which becomes current.
+The submission's provenance has country code `UK`, `huggingface` `null`,
+`release` `null`, and the build and run IDs the attempt's `request.json`
+records, each standing in for the other when one is missing; its
+`licensed_data` is `true`. An upload whose build recorded no evidence index
+has no overlay and is not re-submitted: the only schema submitted without an
+overlay is a reconstructed one (see "Reconstructed schemas"), which that
+path never queued.
+
+The emitter doesn't check whether the collector already holds a document
+for the build. The collector's own projections of past builds (the README's
+"Projecting past builds again") are recorded with country code `GB`, and a
+build is a country code and a build ID (the README's "Serving Orrery graph
+files"), so a re-submitted build the collector also projected has two
+documents, each current for its own country code.
 
 ## Limits
 
