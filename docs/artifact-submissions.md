@@ -213,8 +213,9 @@ directory, for a build directory with neither `graph.schema.json` nor
 `execution.evidence.json` (and no `--schema` given) it runs Microcosm's
 reconstruction command and submits the marked schema alone, with country
 `UK`, `licensed_data` true and `provenance.huggingface` `null`. Its
-`run_id` is the build ID unless the operator passes the build's own run ID
-with `--run-id`. The emitter's README lists the command's options.
+`provenance.run_id` is the build ID unless the operator passes the build's
+own run ID with `--run-id`. The emitter README's "Builds that exist only on
+one machine" lists the command's options.
 
 A `releases-record` submission is what Microcosm sends after a change to a
 release repo's `releases.json` made a published build current without a new
