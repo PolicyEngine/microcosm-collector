@@ -288,11 +288,13 @@ overlay is a reconstructed one (see "Reconstructed schemas"), which that
 path never queued.
 
 The emitter doesn't check whether the collector already holds a document
-for the build. The collector's own projections of past builds (the README's
-"Projecting past builds again") are recorded with country code `GB`, and a
-build is a country code and a build ID (the README's "Serving Orrery graph
-files"), so a re-submission never replaces the collector's projection of
-the same build: both documents stay current.
+for the build. A build is a country code and a build ID, and the newest of
+its documents is current (the README's "Serving Orrery graph files"), so a
+re-submission becomes current over an earlier `UK` document with the same
+build ID, such as one from another attempt or from `backfill-orrery`. The
+collector's own projections of past builds (the README's "Projecting past
+builds again") are recorded with country code `GB`, so a re-submission never
+replaces one of them, and both stay current.
 
 ## Limits
 
