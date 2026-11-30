@@ -207,7 +207,13 @@ Such a schema is submitted as an `orrery-inputs` submission with one
 
 The Orrery graph handler checks the marker with Microcosm's own code and
 records the document as reconstructed (see "Orrery graph files"). The
-emitter doesn't send such submissions yet.
+emitter's `microcosm-emitter backfill-orrery <dir>` command
+(microcosm-emitter#103) sends such submissions: run on the machine that
+holds the build's output directory, for a build directory with no
+`graph.schema.json` it runs Microcosm's reconstruction command and submits
+the marked schema alone, with country `UK`, `licensed_data` true,
+`provenance.huggingface` `null`, and the build ID as `run_id` unless the
+operator gives another. The emitter's README lists the command's options.
 
 A `releases-record` submission is what Microcosm sends after a change to a
 release repo's `releases.json` made a published build current without a new
