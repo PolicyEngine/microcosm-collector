@@ -33,7 +33,9 @@ export interface ResolvedRepository {
 
 export interface CountryRegistration {
   // Default HF dataset repository and revision (the server may override both
-  // through the deployment variables named in repo_env / revision_env).
+  // through the deployment variables named in repo_env / revision_env): the
+  // country's release repository, or, for a `cross_dataset_only`
+  // registration, the public dataset that holds its cross-dataset bundles.
   repo: string;
   revision: string;
   repo_env?: string;
@@ -74,6 +76,14 @@ export interface CountryRegistration {
   // Conformance-only registration: a valid country that is never listed in
   // selectors or alert allowlists.
   fixture?: true;
+  // A country with no Microcosm build, registered for the cross-dataset page
+  // alone: other datasets' published totals scored against Chronicle facts.
+  // Its `repo` holds bundles, not releases, so release readers, publishers and
+  // webhooks skip it (`releaseRepositoryCountries`). Its only capability is
+  // `cross_dataset`, and it has no release, staging or pointer settings. A
+  // Microcosm country registered before its first release (without
+  // `calibration`) is not one: its `repo` is its release repository.
+  cross_dataset_only?: true;
 }
 
 const ALL_CAPABILITIES: readonly CountryCapability[] = COUNTRY_CAPABILITIES;
@@ -84,6 +94,12 @@ const CALIBRATION_CAPABILITIES: readonly CountryCapability[] = [
   "compare",
   "cross_dataset",
 ];
+
+// The capabilities of a `cross_dataset_only` registration.
+const CROSS_DATASET_CAPABILITIES: readonly CountryCapability[] = ["cross_dataset"];
+
+// The public dataset that holds every country's cross-dataset bundles.
+const CROSS_DATASET_BUNDLE_REPOSITORY = "policyengine/microcosm-evaluation";
 
 // Deprecated upstream identifiers: Microcosm's published HF repositories and
 // deployment variables keep their original names.
@@ -147,6 +163,64 @@ export const COUNTRY_REGISTRY = {
     geography_id: null,
     visibility: "private",
     capabilities: CALIBRATION_CAPABILITIES,
+  },
+  // Cross-dataset-only countries, in country-code order, for EUROMOD's
+  // published EU-SILC-based totals. Their bundles live in the public
+  // evaluation dataset under `<code>/<run_id>/frontend/`.
+  es: {
+    repo: CROSS_DATASET_BUNDLE_REPOSITORY,
+    revision: "main",
+    label: "Spain",
+    dataset_label: "Spain (no Microcosm build)",
+    geography: "Spain",
+    geography_id: null,
+    visibility: "public",
+    capabilities: CROSS_DATASET_CAPABILITIES,
+    cross_dataset_only: true,
+  },
+  fr: {
+    repo: CROSS_DATASET_BUNDLE_REPOSITORY,
+    revision: "main",
+    label: "France",
+    dataset_label: "France (no Microcosm build)",
+    geography: "France",
+    geography_id: null,
+    visibility: "public",
+    capabilities: CROSS_DATASET_CAPABILITIES,
+    cross_dataset_only: true,
+  },
+  ie: {
+    repo: CROSS_DATASET_BUNDLE_REPOSITORY,
+    revision: "main",
+    label: "Ireland",
+    dataset_label: "Ireland (no Microcosm build)",
+    geography: "Ireland",
+    geography_id: null,
+    visibility: "public",
+    capabilities: CROSS_DATASET_CAPABILITIES,
+    cross_dataset_only: true,
+  },
+  lt: {
+    repo: CROSS_DATASET_BUNDLE_REPOSITORY,
+    revision: "main",
+    label: "Lithuania",
+    dataset_label: "Lithuania (no Microcosm build)",
+    geography: "Lithuania",
+    geography_id: null,
+    visibility: "public",
+    capabilities: CROSS_DATASET_CAPABILITIES,
+    cross_dataset_only: true,
+  },
+  nl: {
+    repo: CROSS_DATASET_BUNDLE_REPOSITORY,
+    revision: "main",
+    label: "Netherlands",
+    dataset_label: "Netherlands (no Microcosm build)",
+    geography: "Netherlands",
+    geography_id: null,
+    visibility: "public",
+    capabilities: CROSS_DATASET_CAPABILITIES,
+    cross_dataset_only: true,
   },
   // Synthetic repository used only by the third-country conformance fixture.
   zz: {
@@ -287,6 +361,20 @@ export function countryPointerPath(country: MicrocosmCountry): string {
 // Countries offered in selectors, in registry order; fixtures are excluded.
 export function selectableCountries(): MicrocosmCountry[] {
   return COUNTRY_CODES.filter(isSelectableCountry);
+}
+
+// A country registered for the cross-dataset page alone, with no Microcosm
+// build and no release repository.
+export function isCrossDatasetOnly(country: MicrocosmCountry): boolean {
+  return countryRegistration(country).cross_dataset_only === true;
+}
+
+// Selectable countries whose `repo` is a Microcosm release repository, in
+// registry order: every selectable country except the cross-dataset-only
+// ones. Release publishers and webhook allowlists iterate these, so a bundle
+// dataset is never treated as a release repository.
+export function releaseRepositoryCountries(): MicrocosmCountry[] {
+  return selectableCountries().filter((country) => !isCrossDatasetOnly(country));
 }
 
 export function countryCapabilities(country: MicrocosmCountry): readonly CountryCapability[] {

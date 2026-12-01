@@ -206,7 +206,7 @@ test("each country's copy has one path, beside its builds' original files", asyn
   const buildFile = calibrationTreeSourceFilePath("us", "a".repeat(64), "demographics");
   expect(buildFile.startsWith("calibration-tree-sources/us/")).toBe(true);
   expect(buildFile.startsWith(`${STORED_PATH}/`)).toBe(false);
-  expect(() => storedReleasesRecordPath("fr" as never)).toThrow();
+  expect(() => storedReleasesRecordPath("nz" as never)).toThrow();
 });
 
 // The reader ---------------------------------------------------------------------
@@ -459,7 +459,7 @@ test("a record file that cannot be read is a request error", async () => {
 const REFUSED_REQUESTS: Array<[string, unknown]> = [
   ["not an object", ["us"]],
   ["an unknown field", { ...copyRequestFields(), extra: true }],
-  ["a country not registered", { ...copyRequestFields(), country: "fr" }],
+  ["a country not registered", { ...copyRequestFields(), country: "nz" }],
   ["a repo that is not owner/name", { ...copyRequestFields(), hfRepo: "populace-us" }],
   ["a commit that is not one", { ...copyRequestFields(), hfCommitSha: "main" }],
   ["an empty ETag", { ...copyRequestFields(), expectedEtag: "" }],
@@ -598,7 +598,7 @@ test.each([
   ["no token", ["read", "us"], {}],
   ["no arguments", [], WITH_TOKEN],
   ["another action", ["delete", "us"], WITH_TOKEN],
-  ["a country not registered", ["read", "fr"], WITH_TOKEN],
+  ["a country not registered", ["read", "nz"], WITH_TOKEN],
   ["a request that is not JSON", ["write", "/no/such/copy.json"], WITH_TOKEN],
 ])("the command exits 1 with %s", async (_case, argv, environment) => {
   const command = await copyCommand();

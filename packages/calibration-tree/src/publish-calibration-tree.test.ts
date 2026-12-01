@@ -108,6 +108,22 @@ test("publisher accepts exact and historical reconciliation modes", () => {
   ])).toThrow("reads each entry's own commit");
 });
 
+test("publisher refuses a country registered for cross-dataset results only", () => {
+  for (const country of ["es", "fr", "ie", "lt", "nl"]) {
+    expect(() => parsePublisherOptions(["--country", country, "--latest"]), country).toThrow(
+      "registered for cross-dataset results only",
+    );
+    expect(() => parsePublisherOptions(["--country", country, "--reconcile-releases"]), country)
+      .toThrow("registered for cross-dataset results only");
+  }
+  expect(() => parsePublisherOptions(["--country", "nz", "--latest"])).toThrow(
+    "Unknown calibration country nz.",
+  );
+  expect(() => parsePublisherOptions(["--country", "zz", "--latest"])).toThrow(
+    "Unknown calibration country zz.",
+  );
+});
+
 test("publisher rejects ambiguous modes and unsafe release ids", () => {
   expect(() => parsePublisherOptions(["--latest", "--backfill"])).toThrow(
     "exactly one",
