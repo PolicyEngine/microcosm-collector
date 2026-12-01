@@ -45,6 +45,10 @@ HUGGINGFACE_SETTINGS = {"HF_READ_SECRET_NAME": "hugging-face-read-token"}
 CALIBRATION_TREE_SETTINGS = {
     "CALIBRATION_TREE_BLOB_SECRET_NAME": "calibration-tree-blob-token"
 }
+# ...and its own Slack incoming webhooks for release alerts.
+SLACK_RELEASE_ALERT_SETTINGS = {
+    "SLACK_RELEASE_WEBHOOKS_SECRET_NAME": "slack-release-webhooks"
+}
 # ...and its own private Orrery bucket, which the worker job publishes Orrery
 # graph files to and the Orrery read service reads them back from.
 ORRERY_SETTINGS = {"ORRERY_BUCKET": "orrery-bucket"}
@@ -181,8 +185,8 @@ def test_require_configuration_lists_every_missing_variable() -> None:
         "INTAKE_BUCKET WORKER_QUEUE WORKER_JOB RECOVERY_JOB "
         "WORKER_SERVICE_ACCOUNT WORKER_INVOKER_SERVICE_ACCOUNT "
         "RECOVERY_SERVICE_ACCOUNT HF_READ_SECRET_NAME "
-        "CALIBRATION_TREE_BLOB_SECRET_NAME ORRERY_BUCKET "
-        "ORRERY_READER_SERVICE_ACCOUNT\n"
+        "CALIBRATION_TREE_BLOB_SECRET_NAME SLACK_RELEASE_WEBHOOKS_SECRET_NAME "
+        "ORRERY_BUCKET ORRERY_READER_SERVICE_ACCOUNT\n"
     )
 
 
@@ -208,6 +212,7 @@ def complete_configuration(deployment_environment: str) -> dict[str, str]:
         **DEPLOY_INTAKE_SETTINGS,
         **HUGGINGFACE_SETTINGS,
         **CALIBRATION_TREE_SETTINGS,
+        **SLACK_RELEASE_ALERT_SETTINGS,
         **ORRERY_SETTINGS,
         **ORRERY_READER_SETTINGS,
     }
@@ -262,6 +267,7 @@ def test_check_secrets_exist_includes_the_read_token_secret_in_both_environments
             "READ_SECRET_NAME": "read",
             **HUGGINGFACE_SETTINGS,
             **CALIBRATION_TREE_SETTINGS,
+            **SLACK_RELEASE_ALERT_SETTINGS,
         },
     )
 
@@ -276,6 +282,7 @@ def test_check_secrets_exist_includes_the_read_token_secret_in_both_environments
             "read",
             "hugging-face-read-token",
             "calibration-tree-blob-token",
+            "slack-release-webhooks",
         ]
     ]
 
@@ -293,6 +300,22 @@ def test_require_configuration_requires_the_calibration_tree_blob_secret(
     assert result.stderr == (
         "Missing telemetry deployment configuration: "
         "CALIBRATION_TREE_BLOB_SECRET_NAME\n"
+    )
+
+
+@pytest.mark.parametrize("deployment_environment", ["staging", "production"])
+def test_require_configuration_requires_the_slack_release_webhooks_secret(
+    deployment_environment: str,
+) -> None:
+    configuration = complete_configuration(deployment_environment)
+    del configuration["SLACK_RELEASE_WEBHOOKS_SECRET_NAME"]
+
+    result = run_deploy("require-configuration", environment=configuration)
+
+    assert result.returncode == 1
+    assert result.stderr == (
+        "Missing telemetry deployment configuration: "
+        "SLACK_RELEASE_WEBHOOKS_SECRET_NAME\n"
     )
 
 
@@ -1386,6 +1409,7 @@ def job_deploy_environment(
         **DEPLOY_INTAKE_SETTINGS,
         **HUGGINGFACE_SETTINGS,
         **CALIBRATION_TREE_SETTINGS,
+        **SLACK_RELEASE_ALERT_SETTINGS,
         **ORRERY_SETTINGS,
         **ORRERY_READER_SETTINGS,
     }
@@ -1414,7 +1438,8 @@ def test_worker_job_update_mounts_the_read_token_in_both_environments(
         "<--set-cloudsql-instances> <project:region:database> "
         "<--set-secrets> <DATABASE_URL=database-url:latest,"
         "COLLECTOR_HF_READ_TOKEN=hugging-face-read-token:latest,"
-        "COLLECTOR_CALIBRATION_TREE_BLOB_TOKEN=calibration-tree-blob-token:latest> "
+        "COLLECTOR_CALIBRATION_TREE_BLOB_TOKEN=calibration-tree-blob-token:latest,"
+        "COLLECTOR_SLACK_RELEASE_WEBHOOKS=slack-release-webhooks:latest> "
         "<--set-env-vars> <COLLECTOR_INTAKE_BUCKET=intake-bucket,"
         "COLLECTOR_ORRERY_BUCKET=orrery-bucket> "
         "<--command> <uv> "
@@ -1896,6 +1921,25 @@ def test_worker_job_update_requires_the_calibration_tree_blob_secret(
     assert result.stderr == (
         "Missing telemetry deployment configuration: "
         "CALIBRATION_TREE_BLOB_SECRET_NAME\n"
+    )
+    assert not command_log.exists()
+
+
+@pytest.mark.parametrize("deployment_environment", ["staging", "production"])
+def test_worker_job_update_requires_the_slack_release_webhooks_secret(
+    tmp_path: Path, deployment_environment: str
+) -> None:
+    command_log = tmp_path / "commands.log"
+    install_command_stub(tmp_path, "gcloud", LOGGING_GCLOUD)
+    environment = job_deploy_environment(tmp_path, command_log, deployment_environment)
+    del environment["SLACK_RELEASE_WEBHOOKS_SECRET_NAME"]
+
+    result = run_deploy("configure-worker-job", environment=environment)
+
+    assert result.returncode == 1
+    assert result.stderr == (
+        "Missing telemetry deployment configuration: "
+        "SLACK_RELEASE_WEBHOOKS_SECRET_NAME\n"
     )
     assert not command_log.exists()
 
