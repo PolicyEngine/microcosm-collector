@@ -137,6 +137,10 @@ jobs:
       # worker job mounts and only its worker service account may read.
       HF_READ_SECRET_NAME: ${{ vars.TELEMETRY_HF_READ_SECRET_NAME }}
       CALIBRATION_TREE_BLOB_SECRET_NAME: ${{ vars.TELEMETRY_CALIBRATION_TREE_BLOB_SECRET_NAME }}
+      # This environment's Slack release alert webhooks, a JSON object from
+      # country code to incoming-webhook address, which only its worker job
+      # mounts and only its worker service account may read.
+      SLACK_RELEASE_WEBHOOKS_SECRET_NAME: ${{ vars.TELEMETRY_SLACK_RELEASE_WEBHOOKS_SECRET_NAME }}
       # This environment's private Orrery bucket: its worker job publishes
       # Orrery graph files to it, and its Orrery read service reads them from
       # it.
@@ -153,7 +157,8 @@ jobs:
       VERCEL_OIDC_TEAM_ID: ${{ vars.TELEMETRY_VERCEL_OIDC_TEAM_ID }}
       VERCEL_OIDC_READERS: ${{ vars.TELEMETRY_VERCEL_OIDC_READERS }}
       # The <project ID>:<environment> entries whose Vercel OIDC tokens may
-      # queue calibration tree builds (POST /v1/calibration-tree-builds).
+      # queue calibration tree builds (POST /v1/calibration-tree-builds) and
+      # ask for Slack release alerts (POST /v1/release-alerts).
       # Optional, and only beside the three settings above; the deploy sets
       # it on the service revisions only.
       VERCEL_OIDC_TREE_BUILD_CALLERS: ${{ vars.TELEMETRY_VERCEL_OIDC_TREE_BUILD_CALLERS }}
@@ -291,6 +296,10 @@ jobs:
       # worker service account may read.
       HF_READ_SECRET_NAME: ${{ vars.TELEMETRY_HF_READ_SECRET_NAME }}
       CALIBRATION_TREE_BLOB_SECRET_NAME: ${{ vars.TELEMETRY_CALIBRATION_TREE_BLOB_SECRET_NAME }}
+      # This environment's Slack release alert webhooks, a JSON object from
+      # country code to incoming-webhook address, which only its worker job
+      # mounts and only its worker service account may read.
+      SLACK_RELEASE_WEBHOOKS_SECRET_NAME: ${{ vars.TELEMETRY_SLACK_RELEASE_WEBHOOKS_SECRET_NAME }}
       # This environment's private Orrery bucket: its worker job publishes
       # Orrery graph files to it, and its Orrery read service reads them from
       # it.
@@ -310,7 +319,8 @@ jobs:
       VERCEL_OIDC_TEAM_ID: ${{ vars.TELEMETRY_VERCEL_OIDC_TEAM_ID }}
       VERCEL_OIDC_READERS: ${{ vars.TELEMETRY_VERCEL_OIDC_READERS }}
       # The <project ID>:<environment> entries whose Vercel OIDC tokens may
-      # queue calibration tree builds (POST /v1/calibration-tree-builds).
+      # queue calibration tree builds (POST /v1/calibration-tree-builds) and
+      # ask for Slack release alerts (POST /v1/release-alerts).
       # Optional, and only beside the three settings above; the deploy sets
       # it on the service revisions only.
       VERCEL_OIDC_TREE_BUILD_CALLERS: ${{ vars.TELEMETRY_VERCEL_OIDC_TREE_BUILD_CALLERS }}

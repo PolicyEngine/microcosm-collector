@@ -347,7 +347,7 @@ def test_a_publication_time_and_the_repo_are_escaped_for_slack() -> None:
         ),
     )
 
-    shown = json.dumps(payload["blocks"])
+    shown = json.dumps(payload["blocks"], ensure_ascii=False)
     assert (
         "example/&lt;!here&gt;&amp;repo · published &lt;!channel&gt; &amp; "
         "&lt;https://example.org|label&gt;"
