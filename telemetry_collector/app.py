@@ -112,7 +112,8 @@ class CollectorSettings:
     # None while read API v2 accepts no Vercel OIDC tokens (the default).
     vercel_oidc: VercelOidcSettings | None = None
     # The Vercel projects and environments that may queue calibration tree
-    # builds, or None while none may (the default). They need vercel_oidc.
+    # builds and ask for Slack release alerts, or None while none may (the
+    # default). They need vercel_oidc.
     calibration_tree_build_callers: frozenset[VercelOidcReader] | None = None
 
     @classmethod

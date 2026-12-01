@@ -25,8 +25,8 @@ telemetry_collector.operations post-release-alerts --country <cc>
 checked values. A repeated request for the same commits, such as Hugging
 Face's retry of a delivery, gets Cloud Tasks' 409 and is answered
 ``already_queued``, so it posts nothing twice. Cloud Tasks keeps a task's name
-reserved only for a while after the task has run, so a much later repeat
-queues the alerts again.
+reserved for about an hour after the task has run, so a later repeat queues
+the alerts again.
 
 The answer is 202 with ``{"status": "queued" | "already_queued", "task_id",
 "country"}``, and 503 ``worker_queue_unavailable`` with ``Retry-After`` when

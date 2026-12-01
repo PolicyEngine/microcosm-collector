@@ -933,15 +933,14 @@ def test_the_request_answers_503_while_vercel_s_keys_cannot_be_read() -> None:
 def test_no_log_document_holds_the_token(capsys: pytest.CaptureFixture[str]) -> None:
     collector = build_collector()
     token = caller_token()
+    other_token = caller_token(project_id=OTHER_PROJECT_ID)
     capsys.readouterr()
 
     post_alert_request(collector, alert_request(), token=token)
     post_alert_request(
         collector, {**alert_request(), "new_commit": "main"}, token=token
     )
-    post_alert_request(
-        collector, alert_request(), token=caller_token(project_id=OTHER_PROJECT_ID)
-    )
+    post_alert_request(collector, alert_request(), token=other_token)
 
     output = capsys.readouterr().out
     assert [entry["outcome"] for entry in logged_alert_requests(output)] == [
@@ -950,6 +949,7 @@ def test_no_log_document_holds_the_token(capsys: pytest.CaptureFixture[str]) -> 
         "refused",
     ]
     assert token not in output
+    assert other_token not in output
 
 
 def test_an_unavailable_queue_answers_503_so_the_caller_retries() -> None:

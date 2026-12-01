@@ -2768,7 +2768,10 @@ execution with a message that names the setting but never its value. An
 incoming-webhook address lets anyone who holds it post to its channel, so it
 is a secret: the worker account may read it, and the collector's deploy
 account may only view its metadata, on that one secret. Both are granted by
-hand with the secret ("Worker jobs and recovery"); the deploy checks only that
+hand with the secret, as for the other secrets: `roles/secretmanager.secretAccessor`
+to the worker account ("Worker jobs and recovery" lists the worker's secrets)
+and `roles/secretmanager.viewer` to the deploy account, whose existence check
+reads the secret's metadata. The deploy checks only that
 the secret exists, and the worker job is updated to mount it whatever an
 execution runs, so a worker account without access stops every execution of
 the worker job, not only the alerts. Staging's holds `{}`,
