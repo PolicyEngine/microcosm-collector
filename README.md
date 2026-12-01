@@ -354,8 +354,9 @@ worker, recovery and migration jobs and the Orrery read service never get
 them. None of the three is set yet: setting them in both environments is a
 manual step, and the next release deploys them. A fourth setting,
 `TELEMETRY_VERCEL_OIDC_TREE_BUILD_CALLERS`, lists the projects and
-environments that may queue calibration tree builds, apart from the readers
-("Queuing calibration tree builds"); it is not set yet either.
+environments that may queue calibration tree builds and ask for Slack release
+alerts, apart from the readers ("Queuing calibration tree builds" and "Posting
+Slack release alerts"); it is not set yet either.
 
 **Security.** A Vercel OIDC token's audience is the team, not the
 collector: whoever receives one can present it to any other party that
@@ -671,7 +672,10 @@ and region, these resources, created by hand (both environments have them):
   may read the bucket, create and read objects in its environment's private
   Orrery bucket (see "Publishing Orrery graph files"), connect to Cloud SQL
   and read the runtime database secret, its environment's Hugging Face read
-  token's secret and its environment's calibration tree Blob token's secret;
+  token's secret, its environment's calibration tree Blob token's secret and
+  its environment's Slack release alert webhooks' secret (the worker job
+  mounts all four, so an execution of any kind fails to start without any of
+  them; see "Posting Slack release alerts");
   the recovery
   job's service account may connect to Cloud SQL, read the runtime database
   secret, enqueue on the queue and act as the invoker account; Cloud
@@ -2327,7 +2331,7 @@ token must belong to their team:
 
 | Setting | Value |
 |---|---|
-| `TELEMETRY_VERCEL_OIDC_TREE_BUILD_CALLERS` | the `<project ID>:<environment>` entries that may queue builds, separated by whitespace, with the readers' pattern |
+| `TELEMETRY_VERCEL_OIDC_TREE_BUILD_CALLERS` | the `<project ID>:<environment>` entries that may queue builds and ask for release alerts ("Posting Slack release alerts"), separated by whitespace, with the readers' pattern |
 
 A token gets every check read API v2 gives it, except that its project and
 environment must be among these callers instead of the readers: a reader is
@@ -2704,8 +2708,11 @@ scheduled for now, which runs the worker job with its arguments overridden to
 202 with `{"status": "queued", "task_id": ..., "country": ...}`, or
 `"already_queued"` when a task of that name exists: a repeated request for the
 same commits, such as Hugging Face's retry of a delivery, posts nothing twice.
-Cloud Tasks keeps a name reserved only for a while after its task has run, so
-a much later repeat posts the alerts again. When the queue cannot be reached,
+Cloud Tasks keeps a name reserved for about an hour after its task has run, so
+a repeat after that posts the alerts again, and an update of `main` back to
+an earlier commit pair within that hour is not announced again. Cloud Tasks
+may, rarely, start one task twice, which would post its alerts twice. When the
+queue cannot be reached,
 it answers 503 `worker_queue_unavailable` with `Retry-After`, and the caller
 should retry. Each request writes one log document,
 `{"release_alert_request": {...}}`, with the caller, the checked body, the task
@@ -2723,7 +2730,8 @@ the text and blocks the dashboard's webhook posted before:
 
 A removed `releases.json`, a change of default release and a build no longer
 withdrawn post nothing; the execution's document lists them as `unannounced`.
-Hugging Face's 404 for the file (`EntryNotFound`) means no record. A read that
+Hugging Face's 404 for the file means no record, unless it says the repo or
+the commit is missing (`RepoNotFound`, `RevisionNotFound`). A read that
 may pass (no answer, HTTP 5xx or 429) fails the execution before anything is
 posted, so Cloud Run runs it again, up to the job's three attempts. A lasting
 failure on either side, such as another refused read or a record the rules
@@ -2735,6 +2743,14 @@ never posts a message twice. The execution prints one document,
 `{"release_alerts": {...}}`, with `outcome` (`compared`, `no_channel`,
 `record_unavailable` or `read_failed`), `alerts`, `posted`, `failed`,
 `unannounced` and `problem`. It needs no database.
+
+**Order.** The messages of one update are posted in the order above. Each
+update gets its own execution, and executions run side by side, so the
+messages of two updates a few seconds apart can reach the channel in either
+order; the dashboard posted each update's messages while answering its
+delivery, so they nearly always arrived in order. Slack accepts about one
+message per second on one incoming webhook, and a message it refuses is listed
+in `failed` and not sent again, as the dashboard's were.
 
 **The webhooks.**
 
@@ -2751,7 +2767,11 @@ collector does not list, or a value that is not a JSON object stops the
 execution with a message that names the setting but never its value. An
 incoming-webhook address lets anyone who holds it post to its channel, so it
 is a secret: the worker account may read it, and the collector's deploy
-account may only view its metadata, on that one secret. Staging's holds `{}`,
+account may only view its metadata, on that one secret. Both are granted by
+hand with the secret ("Worker jobs and recovery"); the deploy checks only that
+the secret exists, and the worker job is updated to mount it whatever an
+execution runs, so a worker account without access stops every execution of
+the worker job, not only the alerts. Staging's holds `{}`,
 since only the production dashboard's webhook calls the production collector.
 The service revisions, the recovery and migration jobs and the Orrery read
 service never get it.
@@ -2885,6 +2905,9 @@ What reads Hugging Face:
   so both need the token wherever they have the Blob token.
 - the calibration tree backfill, which lists each build's folders, reads
   staging runs' manifests and receipts, and downloads each build's files.
+- posting Slack release alerts, which reads a release repo's `releases.json`
+  at the two commits an update of `main` moved between, for a country with a
+  webhook (see "Posting Slack release alerts").
 
 Files read whole (`HuggingFaceReader.read_file`), such as records and
 manifests, are held in memory and refused above 64 MiB. Files a tree is built

@@ -904,6 +904,54 @@ def test_a_request_without_a_token_or_from_another_project_is_refused() -> None:
     assert collector.queue.calls == []
 
 
+def test_the_token_is_checked_before_the_body_is_read() -> None:
+    collector = build_collector()
+
+    response = collector.client.post(
+        ALERTS_PATH,
+        content=b"not json",
+        headers={"Content-Type": "application/json"},
+    )
+
+    assert response.status_code == 401
+    assert response.json() == {"detail": "A Vercel OIDC token is required."}
+    assert collector.queue.calls == []
+
+
+def test_the_request_answers_503_while_vercel_s_keys_cannot_be_read() -> None:
+    collector = build_collector(key_set=httpx.ConnectError("Vercel cannot be reached."))
+
+    response = post_alert_request(collector, alert_request(), token=caller_token())
+
+    assert response.status_code == 503
+    assert response.json() == {
+        "detail": "Vercel's token signing keys could not be read."
+    }
+    assert collector.queue.calls == []
+
+
+def test_no_log_document_holds_the_token(capsys: pytest.CaptureFixture[str]) -> None:
+    collector = build_collector()
+    token = caller_token()
+    capsys.readouterr()
+
+    post_alert_request(collector, alert_request(), token=token)
+    post_alert_request(
+        collector, {**alert_request(), "new_commit": "main"}, token=token
+    )
+    post_alert_request(
+        collector, alert_request(), token=caller_token(project_id=OTHER_PROJECT_ID)
+    )
+
+    output = capsys.readouterr().out
+    assert [entry["outcome"] for entry in logged_alert_requests(output)] == [
+        "queued",
+        "refused",
+        "refused",
+    ]
+    assert token not in output
+
+
 def test_an_unavailable_queue_answers_503_so_the_caller_retries() -> None:
     collector = build_collector()
     collector.queue.available = False
@@ -1007,3 +1055,76 @@ def test_the_command_runs_without_a_database_and_reports_a_missing_channel(
     documents = [json.loads(line) for line in capsys.readouterr().out.splitlines()]
     assert documents[-1]["release_alerts"]["outcome"] == "no_channel"
     assert documents[-1]["release_alerts"]["new_commit"] == NEW_COMMIT
+
+
+@dataclass
+class EnvironmentReaders:
+    """Stands in for ``HuggingFaceReader.from_environment`` in the command."""
+
+    hugging_face: FakeHuggingFace
+    opened: int = 0
+
+    def from_environment(self) -> HuggingFaceReader:
+        self.opened += 1
+        return reader_for(self.hugging_face)
+
+
+def run_command_with_channel(
+    monkeypatch: pytest.MonkeyPatch,
+    hugging_face: FakeHuggingFace,
+    slack: SlackWebhooks,
+) -> int:
+    readers = EnvironmentReaders(hugging_face)
+    monkeypatch.setenv(WEBHOOKS_SETTING, json.dumps({"uk": UK_WEBHOOK}))
+    monkeypatch.delenv("DATABASE_URL", raising=False)
+    monkeypatch.setattr(
+        operations().HuggingFaceReader, "from_environment", readers.from_environment
+    )
+    poster = slack.poster()
+    monkeypatch.setattr(alerts(), "SlackWebhookPoster", lambda: poster)
+    exit_code = operations().main(alert_arguments("uk", OLD_COMMIT, NEW_COMMIT)[5:])
+    assert readers.opened == 1
+    return exit_code
+
+
+def last_document(output: str) -> dict[str, Any]:
+    return json.loads(output.splitlines()[-1])["release_alerts"]
+
+
+def test_the_command_posts_through_the_reader_and_poster_it_builds(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    before = record_bytes(national(OLDER, {OLDER: False}))
+    after = record_bytes(national(NEWEST, {OLDER: False, NEWEST: False}))
+    slack = SlackWebhooks()
+
+    exit_code = run_command_with_channel(
+        monkeypatch, uk_hugging_face(before, after), slack
+    )
+
+    assert exit_code == 0
+    assert [payload["text"] for _, payload in slack.posts] == [
+        f"New Microcosm UK build `{NATIONAL}/{NEWEST}`: now current"
+    ]
+    document = last_document(capsys.readouterr().out)
+    assert document["outcome"] == "compared"
+    assert document["posted"] == [f"published {NATIONAL}/{NEWEST}"]
+
+
+def test_the_command_exits_1_when_a_read_may_pass_and_posts_nothing(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    hugging_face = uk_hugging_face(
+        record_bytes(national(OLDER, {OLDER: False})),
+        record_bytes(national(NEWEST, {OLDER: False, NEWEST: False})),
+    )
+    hugging_face.datasets[UK_REPO].forced_status = 503
+    slack = SlackWebhooks()
+
+    exit_code = run_command_with_channel(monkeypatch, hugging_face, slack)
+
+    assert exit_code == 1
+    assert slack.posts == []
+    document = last_document(capsys.readouterr().out)
+    assert document["outcome"] == "read_failed"
+    assert "503" in document["problem"]

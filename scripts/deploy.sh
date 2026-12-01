@@ -160,7 +160,8 @@ check_vercel_oidc_entries() {
 # with none of them (unset or blank) it refuses every token. Fails naming each
 # missing setting when only some are set, or naming a malformed one, never
 # printing a value. VERCEL_OIDC_TREE_BUILD_CALLERS, the projects and
-# environments that may queue calibration tree builds, is optional too, but
+# environments that may queue calibration tree builds and ask for Slack release
+# alerts, is optional too, but
 # needs all three, and is checked with the readers' pattern.
 check_vercel_oidc_configuration() {
   local missing=()

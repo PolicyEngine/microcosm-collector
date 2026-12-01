@@ -24,7 +24,8 @@ It does what the dashboard's webhook did before (calibration-diagnostics,
 - Changes that post nothing are listed in the result: the record's removal, a
   change of default release and a build no longer withdrawn.
 
-Hugging Face's 404 for the file (``EntryNotFound``) is "no record". A read
+Hugging Face's 404 for the file is "no record" unless it names a missing
+repo or revision (``is_missing_path``). A read
 that may pass (no answer, HTTP 5xx or 429) raises
 ``ReleaseRecordReadRetryError``, so the execution fails and Cloud Run runs it
 again; a lasting failure on either side (any other refused read, or a record
@@ -33,7 +34,9 @@ and the result says ``record_unavailable`` with nothing posted. Both reads
 come before the first post, and a Slack failure is recorded in the result and
 never fails the execution, so a repeated execution never posts an alert
 twice. A repeated request for the same commits is answered from the Cloud
-Task's name.
+Task's name. Each update gets its own execution, and executions run side by
+side, so the alerts of two updates a few seconds apart can be posted in either
+order.
 
 The webhooks come from ``COLLECTOR_SLACK_RELEASE_WEBHOOKS``, which the deploy
 mounts into the worker job from a Secret Manager secret: a JSON object from
@@ -51,7 +54,7 @@ import re
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from types import TracebackType
-from typing import Any, Final, Literal, Protocol
+from typing import Any, Final, Literal, Protocol, assert_never
 
 import httpx
 
@@ -186,7 +189,7 @@ class RecordCreatedAlert:
         return f"created {RELEASES_RECORD_PATH}"
 
 
-ReleaseRecordAlert = (
+type ReleaseRecordAlert = (
     PublishedAlert | CurrentChangedAlert | WithdrawnAlert | RecordCreatedAlert
 )
 
@@ -413,6 +416,8 @@ def alert_payload(country: str, repo: str, alert: ReleaseRecordAlert) -> dict[st
                     _context(repo),
                 ],
             }
+        case _:
+            assert_never(alert)
 
 
 # The webhooks -------------------------------------------------------------------------
