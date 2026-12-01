@@ -1,3 +1,10 @@
+## [0.32.0] - 2026-12-01
+
+### Added
+
+- Post the Slack release alerts the dashboard's Hugging Face webhook posted before: `POST /v1/release-alerts` queues the worker job's new `post-release-alerts` command, which reads `releases.json` at the two commits `main` moved between and posts each change to the country's incoming webhook from the new `COLLECTOR_SLACK_RELEASE_WEBHOOKS` secret, with the dashboard's text and blocks. The deploy now requires `TELEMETRY_SLACK_RELEASE_WEBHOOKS_SECRET_NAME` in both environments.
+
+
 ## [0.31.2] - 2026-11-30
 
 ### Changed
