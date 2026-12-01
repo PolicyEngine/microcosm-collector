@@ -1,8 +1,8 @@
 """Read access to Hugging Face for the collector's worker jobs.
 
 Only the collector's worker jobs read Hugging Face, for backfills, old
-releases, back-building and the calibration tree handler's latest rule; the
-API service never holds a Hugging Face credential. They read with one
+releases, back-building, the calibration tree handler's latest rule and Slack
+release alerts; the API service never holds a Hugging Face credential. They read with one
 purpose-specific, fine-grained read token, which Google Secret Manager holds
 and Cloud Run mounts into each job that needs it as
 ``COLLECTOR_HF_READ_TOKEN``. The token is scoped to the datasets

@@ -44,6 +44,7 @@ from telemetry_collector.intake_api import (
     intake_not_enabled,
     intake_not_enabled_router,
     intake_problem_response,
+    release_alerts_not_enabled_router,
     submission_router,
 )
 from telemetry_collector.models import (
@@ -111,7 +112,8 @@ class CollectorSettings:
     # None while read API v2 accepts no Vercel OIDC tokens (the default).
     vercel_oidc: VercelOidcSettings | None = None
     # The Vercel projects and environments that may queue calibration tree
-    # builds, or None while none may (the default). They need vercel_oidc.
+    # builds and ask for Slack release alerts, or None while none may (the
+    # default). They need vercel_oidc.
     calibration_tree_build_callers: frozenset[VercelOidcReader] | None = None
 
     @classmethod
@@ -537,7 +539,9 @@ def create_app(
     set; the verifier is built from it unless one for the same settings is
     given. ``POST /v1/calibration-tree-builds`` exists only when intake is on
     and ``settings.calibration_tree_build_callers`` is set, and then needs
-    ``calibration_tree_build_services``.
+    ``calibration_tree_build_services``. ``POST /v1/release-alerts`` exists
+    under the same conditions, for the same callers, and queues its tasks on
+    the same queue with the same clock.
     """
 
     if settings.intake is not None and intake_services is None:
@@ -647,6 +651,10 @@ def create_app(
         from telemetry_collector.calibration_tree_builds import (
             calibration_tree_build_router,
         )
+        from telemetry_collector.release_alert_requests import (
+            ReleaseAlertServices,
+            release_alert_router,
+        )
 
         assert settings.calibration_tree_build_callers is not None
         assert vercel_oidc_verifier is not None, (
@@ -660,8 +668,21 @@ def create_app(
                 callers=settings.calibration_tree_build_callers,
             )
         )
+        # The dashboard's webhook asks for release alerts as it queues tree
+        # builds: the same callers, the same queue and the same clock.
+        application.include_router(
+            release_alert_router(
+                services=ReleaseAlertServices(
+                    queue=calibration_tree_build_services.queue,
+                    clock=calibration_tree_build_services.clock,
+                ),
+                verifier=vercel_oidc_verifier,
+                callers=settings.calibration_tree_build_callers,
+            )
+        )
     else:
         application.include_router(calibration_tree_builds_not_enabled_router())
+        application.include_router(release_alerts_not_enabled_router())
 
     @application.get("/health")
     def health() -> dict[str, str]:

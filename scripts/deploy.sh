@@ -46,6 +46,7 @@ require_configuration() {
     RECOVERY_SERVICE_ACCOUNT
     HF_READ_SECRET_NAME
     CALIBRATION_TREE_BLOB_SECRET_NAME
+    SLACK_RELEASE_WEBHOOKS_SECRET_NAME
     ORRERY_BUCKET
     ORRERY_READER_SERVICE_ACCOUNT
   )
@@ -159,7 +160,8 @@ check_vercel_oidc_entries() {
 # with none of them (unset or blank) it refuses every token. Fails naming each
 # missing setting when only some are set, or naming a malformed one, never
 # printing a value. VERCEL_OIDC_TREE_BUILD_CALLERS, the projects and
-# environments that may queue calibration tree builds, is optional too, but
+# environments that may queue calibration tree builds and ask for Slack release
+# alerts, is optional too, but
 # needs all three, and is checked with the readers' pattern.
 check_vercel_oidc_configuration() {
   local missing=()
@@ -352,7 +354,7 @@ check_secrets_exist() {
   require_variables \
     PROJECT_ID DATABASE_SECRET_NAME MIGRATION_DATABASE_SECRET_NAME \
     JWT_SECRET_NAME JWT_SIGNING_KEY_SECRET_NAME READ_SECRET_NAME \
-    CALIBRATION_TREE_BLOB_SECRET_NAME
+    CALIBRATION_TREE_BLOB_SECRET_NAME SLACK_RELEASE_WEBHOOKS_SECRET_NAME
 
   local huggingface_secret
   huggingface_secret="$(worker_huggingface_secret)" || return 1
@@ -364,7 +366,8 @@ check_secrets_exist() {
     "$JWT_SIGNING_KEY_SECRET_NAME" \
     "$READ_SECRET_NAME" \
     "$huggingface_secret" \
-    "$CALIBRATION_TREE_BLOB_SECRET_NAME"
+    "$CALIBRATION_TREE_BLOB_SECRET_NAME" \
+    "$SLACK_RELEASE_WEBHOOKS_SECRET_NAME"
 }
 
 # The worker and recovery jobs, and who may run them, are created by hand; a
@@ -511,8 +514,9 @@ configure_huggingface_check_job() {
 # attempts the worker counts (MAX_JOB_ATTEMPTS), each within the worker's
 # one-hour task timeout (WORKER_TASK_TIMEOUT_SECONDS). --set-secrets replaces
 # every mount, so it lists the database, the environment's Hugging Face read
-# token and its calibration tree Blob store's read-write token together. Only
-# the worker job mounts the Blob token. 8 GiB fits a calibration tree build:
+# token, its calibration tree Blob store's read-write token and its Slack
+# release alert webhooks together. Only the worker job mounts the Blob token
+# and the webhooks. 8 GiB fits a calibration tree build:
 # the largest current diagnostics file (128.7 MB) peaked at 3.5 GB, and Cloud
 # Run keeps the job's files in memory too. Above 4 GiB Cloud Run needs at least
 # 2 CPUs. An execution is billed only while it runs. `update` never creates a job: the job and the
@@ -537,10 +541,12 @@ configure_worker_job() {
 
   local huggingface_secret
   huggingface_secret="$(worker_huggingface_secret)" || return 1
-  require_variables CALIBRATION_TREE_BLOB_SECRET_NAME || return 1
+  require_variables \
+    CALIBRATION_TREE_BLOB_SECRET_NAME SLACK_RELEASE_WEBHOOKS_SECRET_NAME || return 1
   local secrets="DATABASE_URL=${DATABASE_SECRET_NAME}:latest"
   secrets+=",COLLECTOR_HF_READ_TOKEN=${huggingface_secret}:latest"
   secrets+=",COLLECTOR_CALIBRATION_TREE_BLOB_TOKEN=${CALIBRATION_TREE_BLOB_SECRET_NAME}:latest"
+  secrets+=",COLLECTOR_SLACK_RELEASE_WEBHOOKS=${SLACK_RELEASE_WEBHOOKS_SECRET_NAME}:latest"
 
   gcloud run jobs update "$WORKER_JOB" \
     --project "$PROJECT_ID" \

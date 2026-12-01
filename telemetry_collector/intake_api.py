@@ -52,6 +52,10 @@ CALIBRATION_TREE_BUILDS_PATH = "/v1/calibration-tree-builds"
 CALIBRATION_TREE_BUILDS_NOT_ENABLED_DETAIL = (
     "Calibration tree builds are not enabled on this collector."
 )
+#: Where the dashboard asks for Slack release alerts
+#: (``telemetry_collector.release_alert_requests``).
+RELEASE_ALERTS_PATH = "/v1/release-alerts"
+RELEASE_ALERTS_NOT_ENABLED_DETAIL = "Release alerts are not enabled on this collector."
 
 
 class IntakeProblemError(Exception):
@@ -109,6 +113,18 @@ def intake_not_enabled_router() -> APIRouter:
     return router
 
 
+def _not_enabled_router(path: str, code: str, detail: str) -> APIRouter:
+    """Answer ``path``, outside the schema, with 404 ``code``."""
+
+    router = APIRouter()
+
+    def refuse() -> None:
+        raise IntakeProblemError(404, code, detail)
+
+    router.add_api_route(path, refuse, methods=ALL_METHODS, include_in_schema=False)
+    return router
+
+
 def calibration_tree_builds_not_enabled_router() -> APIRouter:
     """Answer the calibration tree build path, outside the schema, while the
     endpoint isn't mounted: intake is off, or no caller may queue builds.
@@ -117,22 +133,22 @@ def calibration_tree_builds_not_enabled_router() -> APIRouter:
     the endpoint never imports the tree build modules.
     """
 
-    router = APIRouter()
-
-    def refuse() -> None:
-        raise IntakeProblemError(
-            404,
-            "calibration_tree_builds_not_enabled",
-            CALIBRATION_TREE_BUILDS_NOT_ENABLED_DETAIL,
-        )
-
-    router.add_api_route(
+    return _not_enabled_router(
         CALIBRATION_TREE_BUILDS_PATH,
-        refuse,
-        methods=ALL_METHODS,
-        include_in_schema=False,
+        "calibration_tree_builds_not_enabled",
+        CALIBRATION_TREE_BUILDS_NOT_ENABLED_DETAIL,
     )
-    return router
+
+
+def release_alerts_not_enabled_router() -> APIRouter:
+    """Answer the release alert path while it isn't mounted, which is
+    whenever the calibration tree build path isn't."""
+
+    return _not_enabled_router(
+        RELEASE_ALERTS_PATH,
+        "release_alerts_not_enabled",
+        RELEASE_ALERTS_NOT_ENABLED_DETAIL,
+    )
 
 
 class SubmitterClaims(Protocol):

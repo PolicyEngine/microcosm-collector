@@ -86,12 +86,26 @@ would build, from the Hugging Face listings and the store's manifest: it
 downloads no diagnostics, builds nothing, takes no lock, stores no copy of
 ``releases.json`` and leaves the latest as it is.
 
+``post-release-alerts --country <cc> [--old-commit <sha>] --new-commit
+<sha>`` posts the Slack release alerts for one update of the country's release
+repo ``main`` (``telemetry_collector.release_alerts``): it reads
+``releases.json`` at both commits and posts each change to the country's
+incoming webhook from ``COLLECTOR_SLACK_RELEASE_WEBHOOKS``. The Cloud Task that
+``POST /v1/release-alerts`` queues runs it in the worker job. It needs no
+database, and reads Hugging Face, with ``COLLECTOR_HF_READ_TOKEN``, only for a
+country that has a webhook. It prints one document, ``{"release_alerts":
+{...}}``, and exits 1 when a read failed in a way another attempt may get
+past, before anything was posted; a Slack failure is in the document and
+exits 0, so that a retried execution never posts an alert twice. It exits 2
+for an argument error.
+
 Run them with ``python -m telemetry_collector.operations recover``,
 ``python -m telemetry_collector.operations reprocess``,
 ``python -m telemetry_collector.operations past-builds``,
 ``python -m telemetry_collector.operations reproject-past-builds``,
-``python -m telemetry_collector.operations backfill-calibration-trees`` and
-``python -m telemetry_collector.operations reconcile-calibration-trees``.
+``python -m telemetry_collector.operations backfill-calibration-trees``,
+``python -m telemetry_collector.operations reconcile-calibration-trees`` and
+``python -m telemetry_collector.operations post-release-alerts``.
 """
 
 from __future__ import annotations
@@ -101,6 +115,7 @@ import contextlib
 import functools
 import json
 import os
+import re
 import uuid
 from collections import Counter
 from collections.abc import Sequence
@@ -118,6 +133,7 @@ from telemetry_collector import (
     calibration_tree_store_backfill,
     calibration_trees,
     past_builds,
+    release_alerts,
 )
 from telemetry_collector.database import create_database_engine
 from telemetry_collector.google_cloud import (
@@ -142,6 +158,7 @@ from telemetry_collector.submission_store import (
     SubmissionStore,
 )
 from telemetry_collector.submissions import (
+    GIT_COMMIT_PATTERN,
     UNCLAIMED_JOB_IDLE_SECONDS,
     SubmissionKind,
 )
@@ -156,6 +173,8 @@ RECONCILE_COMMAND = calibration_tree_builds.RECONCILE_COMMAND
 #: scheduled recovery (queued, processing) or ended without one (failed,
 #: rejected). They don't make the command exit non-zero.
 UNPUBLISHED_OUTCOMES = frozenset({"queued", "processing", "failed", "rejected"})
+#: A commit, as the release alert command takes it.
+COMMIT = re.compile(GIT_COMMIT_PATTERN)
 
 
 def recover_stalled_jobs(
@@ -334,7 +353,36 @@ def _argument_parser() -> argparse.ArgumentParser:
             "recorded as finally refused, which the backfill does not."
         ),
     )
+    alerts = commands.add_parser(
+        release_alerts.COMMAND,
+        help="Post the Slack release alerts for one update of a release repo's main.",
+    )
+    alerts.add_argument(
+        "--country",
+        required=True,
+        choices=list(calibration_trees.RELEASE_REPOS),
+        help="The country whose release repo was updated.",
+    )
+    alerts.add_argument(
+        "--old-commit",
+        type=_commit,
+        metavar="SHA",
+        help="The commit main moved from; leave it out when main had none.",
+    )
+    alerts.add_argument(
+        "--new-commit",
+        required=True,
+        type=_commit,
+        metavar="SHA",
+        help="The commit main moved to.",
+    )
     return parser
+
+
+def _commit(value: str) -> str:
+    if COMMIT.fullmatch(value) is None:
+        raise argparse.ArgumentTypeError("must be 40 lowercase hexadecimal digits.")
+    return value
 
 
 def _reconcile_argument_error(options: argparse.Namespace) -> str | None:
@@ -660,12 +708,49 @@ def _reconcile_calibration_trees(database_url: str, options: argparse.Namespace)
     return 1 if summary["incomplete"] else 0
 
 
+def _post_release_alerts(options: argparse.Namespace) -> int:
+    webhooks = release_alerts.SlackReleaseWebhooks.from_environment()
+    country, old_commit, new_commit = (
+        options.country,
+        options.old_commit,
+        options.new_commit,
+    )
+    if webhooks.webhook(country) is None:
+        # Without a channel nothing is read, so no read token is needed.
+        result = release_alerts.ReleaseAlertsResult(
+            country, old_commit, new_commit, "no_channel"
+        )
+    else:
+        with (
+            HuggingFaceReader.from_environment() as reader,
+            release_alerts.SlackWebhookPoster() as poster,
+        ):
+            try:
+                result = release_alerts.post_release_alerts(
+                    country=country,
+                    old_commit=old_commit,
+                    new_commit=new_commit,
+                    reader=reader,
+                    webhooks=webhooks,
+                    poster=poster,
+                )
+            except release_alerts.ReleaseRecordReadRetryError as error:
+                failed = release_alerts.ReleaseAlertsResult(
+                    country, old_commit, new_commit, "read_failed", problem=str(error)
+                )
+                _print_json({"release_alerts": failed.to_json()})
+                return 1
+    _print_json({"release_alerts": result.to_json()})
+    return 0
+
+
 def main(arguments: Sequence[str] | None = None) -> int:
     """Run one operator command.
 
     Non-zero when a reprocessing was refused, when projecting past builds
-    left any build incomplete, or when a backfill or a reconciliation of
-    calibration trees is incomplete; 2 for an argument error.
+    left any build incomplete, when a backfill or a reconciliation of
+    calibration trees is incomplete, or when posting release alerts could not
+    read releases.json; 2 for an argument error.
     """
 
     parser = _argument_parser()
@@ -686,6 +771,9 @@ def main(arguments: Sequence[str] | None = None) -> int:
         raise SystemExit("Name submission IDs or --kind, not both and not neither.")
     if options.command == "reprocess" and options.intake_only and not options.kind:
         raise SystemExit("--intake-only needs --kind.")
+    if options.command == release_alerts.COMMAND:
+        # It uses no database.
+        return _post_release_alerts(options)
     database_url = os.environ.get("DATABASE_URL", "").strip()
     if not database_url:
         raise RuntimeError(f"DATABASE_URL is required when {OPERATIONS_REQUIREMENT}.")

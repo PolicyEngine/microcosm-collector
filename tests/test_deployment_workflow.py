@@ -450,6 +450,18 @@ def test_both_deploy_jobs_read_their_calibration_tree_blob_secret_name() -> None
     assert PUSH_WORKFLOW.read_text(encoding="utf-8").count(mapping) == 2
 
 
+def test_both_deploy_jobs_read_their_slack_release_webhooks_secret_name() -> None:
+    jobs = load_workflow(PUSH_WORKFLOW)["jobs"]
+    mapping = "${{ vars.TELEMETRY_SLACK_RELEASE_WEBHOOKS_SECRET_NAME }}"
+
+    # Each environment names its own webhooks, which only its worker reads.
+    for job_name in DEPLOY_JOBS:
+        assert (
+            jobs[job_name]["env"].get("SLACK_RELEASE_WEBHOOKS_SECRET_NAME") == mapping
+        ), job_name
+    assert PUSH_WORKFLOW.read_text(encoding="utf-8").count(mapping) == 2
+
+
 def test_both_deploy_jobs_read_their_orrery_bucket() -> None:
     jobs = load_workflow(PUSH_WORKFLOW)["jobs"]
     mapping = "${{ vars.TELEMETRY_ORRERY_BUCKET }}"

@@ -18,7 +18,8 @@ checks the same patterns before a deployment.
 
 A fourth, optional setting, ``TELEMETRY_VERCEL_OIDC_TREE_BUILD_CALLERS``,
 lists the projects and environments that may queue calibration tree builds
-(``POST /v1/calibration-tree-builds``). It is a list of its own, so that being
+(``POST /v1/calibration-tree-builds``) and ask for Slack release alerts
+(``POST /v1/release-alerts``). It is a list of its own, so that being
 a reader never gives that right, and it needs the three settings above, whose
 team the callers' tokens must belong to. ``VercelOidcVerifier.caller`` makes
 every check ``verify`` makes except the readers check; the endpoint then
@@ -42,7 +43,8 @@ TEAM_SLUG_SETTING = "TELEMETRY_VERCEL_OIDC_TEAM_SLUG"
 TEAM_ID_SETTING = "TELEMETRY_VERCEL_OIDC_TEAM_ID"
 READERS_SETTING = "TELEMETRY_VERCEL_OIDC_READERS"
 SETTING_NAMES = (TEAM_SLUG_SETTING, TEAM_ID_SETTING, READERS_SETTING)
-#: The projects and environments that may queue calibration tree builds.
+#: The projects and environments that may queue calibration tree builds and
+#: ask for Slack release alerts.
 TREE_BUILD_CALLERS_SETTING = "TELEMETRY_VERCEL_OIDC_TREE_BUILD_CALLERS"
 
 # The patterns use only syntax that Python's re and bash's [[ =~ ]] (POSIX
@@ -162,7 +164,8 @@ class VercelOidcSettings:
 def tree_build_callers_from_environment(
     environ: Mapping[str, str] = os.environ,
 ) -> frozenset[VercelOidcReader] | None:
-    """The projects and environments that may queue calibration tree builds.
+    """The projects and environments that may queue calibration tree builds
+    and ask for Slack release alerts.
 
     ``None`` while ``TELEMETRY_VERCEL_OIDC_TREE_BUILD_CALLERS`` is unset or
     blank. Its entries are whitespace-separated ``<project ID>:<environment>``
