@@ -3,8 +3,8 @@
 A drift report measures one published build under one newer version of its
 country model package: headline totals and every calibration target, each
 computed with the build's weights under both versions. Microcosm's drift
-command writes it, the emitter writes it to the build's release repository
-and submits it, and the collector's drift handler reads it with
+command is to write it and the emitter to submit it. No collector handler
+reads it yet; a drift handler, once one is registered, is to read it with
 ``parse_drift_report``. ``docs/artifact-submissions.md`` ("Drift reports")
 describes it, and ``contracts/drift-report/drift-report.schema.json`` is its
 JSON Schema, written from these models by
@@ -49,8 +49,9 @@ UTC_TIMESTAMP_PATTERN = (
     r"^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\.[0-9]{1,6})?Z$"
 )
 HEADLINE_NAME_PATTERN = r"^[a-z][a-z0-9_]{0,127}$"
-#: Names and reasons hold no control characters (U+0000 to U+001F, U+007F).
-TEXT_PATTERN = r"^[^\x00-\x1F\x7F]+$"
+#: Names and reasons hold no control characters (U+0000 to U+001F, U+007F to
+#: U+009F) and no line or paragraph separator (U+2028, U+2029).
+TEXT_PATTERN = r"^[^\x00-\x1F\x7F-\x9F\u2028\u2029]+$"
 MAX_TARGET_NAME_CHARACTERS = 1024
 MAX_REASON_CHARACTERS = 500
 

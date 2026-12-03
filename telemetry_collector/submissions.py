@@ -197,9 +197,9 @@ class SubmissionProvenance(BaseModel):
 
     The first five fields are required; ``release`` and ``huggingface`` may
     be null but not left out, so the hashed form always holds those five
-    keys. ``models`` belongs to drift-report submissions only, and is left
-    out of the hashed and recorded form when absent (``to_document``), so
-    other kinds' submission IDs are as they were before it existed.
+    keys. ``models`` belongs to drift-report submissions only, and every dump
+    leaves it out when it is null, so other kinds' recorded provenance and
+    submission IDs are as they were before it existed.
     """
 
     model_config = ConfigDict(extra="forbid")
@@ -209,15 +209,15 @@ class SubmissionProvenance(BaseModel):
     country_code: str = Field(pattern=r"^[A-Z]{2}$")
     release: str | None = Field(pattern=BUILD_IDENTIFIER_PATTERN)
     huggingface: HuggingFaceLocation | None
-    models: DriftModels | None = None
+    models: DriftModels | None = Field(
+        default=None, exclude_if=lambda models: models is None
+    )
 
     def to_document(self) -> dict[str, Any]:
         """The provenance as the collector hashes, records and returns it:
-        the five keys, plus ``models`` when the request gave it."""
+        the five keys, plus ``models`` when it is set."""
 
-        if "models" in self.model_fields_set:
-            return self.model_dump(mode="json")
-        return self.model_dump(mode="json", exclude={"models"})
+        return self.model_dump(mode="json")
 
 
 class SubmittedFile(BaseModel):

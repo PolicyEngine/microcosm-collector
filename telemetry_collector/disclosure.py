@@ -6,7 +6,7 @@ calibration tree handler and the Orrery graph handler apply the same rules:
 - calibration trees may be public, including those built from licensed data;
 - drift reports may be public likewise: like a calibration tree, a report holds
   weighted totals and per-target values, not records. A UK report's copy on
-  Hugging Face is private only because its whole repository is;
+  Hugging Face is private only because its whole repo is;
 - an Orrery graph file of a licensed build is private: it stays in the
   collector's private Orrery bucket, served only to microcosm-runs by the
   Orrery read service, a separate Cloud Run service whose IAM policy grants

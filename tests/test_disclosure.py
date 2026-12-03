@@ -30,7 +30,7 @@ def test_drift_reports_may_be_public_whether_or_not_licensed(
 ) -> None:
     # A drift report holds weighted totals and per-target values, as a
     # calibration tree does; the UK's copy on Hugging Face stays private only
-    # because its whole repository is.
+    # because its whole repo is.
     assert "drift_report" in get_args(OutputKind)
     assert output_visibility("drift_report", licensed_data=licensed_data) == "public"
 

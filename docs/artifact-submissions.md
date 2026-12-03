@@ -291,10 +291,11 @@ is an example. Unknown fields are refused at every level.
 | `computed_at` | When the drift command computed the report: UTC, `YYYY-MM-DDTHH:MM:SSZ`, optionally with 1–6 fractional digits of a second before the `Z`. |
 | `headline_totals` | At least one `{name, build_model_value, measured_model_value}`. `name` is 1–128 characters from `a-z`, `0-9` and `_`, starting with a letter, such as `household_net_income`; each name appears once. |
 | `targets` | At least one `{name, target_value, build_model_value, measured_model_value}`: a calibration target's name as the build's calibration diagnostics give it (1–1024 characters), its target value, and the build's estimate of it under each model version. |
-| `not_measured` | Zero or more `{name, reason}`: a calibration target the report leaves out, and why (1–500 characters). |
+| `not_measured` | Zero or more `{name, reason}`: a calibration target the report leaves out, named as in `targets` (1–1024 characters), and why (1–500 characters). |
 
 Target names and reasons hold no control characters (U+0000 to U+001F and
-U+007F), so no line breaks or tabs either.
+U+007F to U+009F) and no line or paragraph separator (U+2028 and U+2029), so
+no line breaks or tabs either.
 
 Every value is a finite JSON number, an integer or not, never a string,
 `true`, `false` or `null`. A target the report cannot compute under one of
@@ -312,6 +313,13 @@ what the JSON Schema cannot express:
   not a Unicode character;
 - a file over 64 MiB;
 - a `schema_version` or `year` written with a fraction, such as `1.0`.
+
+Every pattern in the JSON Schema ends in `$`. JSON Schema reads patterns as
+ECMA-262 regular expressions, where `$` matches only at the end of the
+string, as it does in the parser. Validators that use Python's `re` module
+instead, such as the `jsonschema` package, let `$` also match before a final
+line feed, so they accept a string field ending in one, such as a `release`
+of `"microcosm-us-2024\n"`; the parser refuses it.
 
 A report's `country_code`, `release`, `build_id` and `models` must equal
 those of its submission's provenance. `parse_drift_report` reads only the
@@ -639,7 +647,7 @@ latest processing round.
   `drift-report` submission may be published publicly, including when
   `licensed_data` is `true`: like a calibration tree, a drift report holds
   weighted totals and per-target values, not records. A UK report's copy on
-  Hugging Face is private only because its whole repository is.
+  Hugging Face is private only because its whole repo is.
 - **Native evidence is never published,** whatever `licensed_data` says. A
   published graph file doesn't link to it: each evidence reference keeps its
   label and SHA-256 but loses its link, whatever the link's scheme (see

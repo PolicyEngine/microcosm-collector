@@ -162,6 +162,9 @@ REFUSED_DOCUMENTS = {
     "a paragraph separator in a not-measured name": lambda: change(
         set_path("not_measured", 0, "name", value="jct\u2029@2024")
     ),
+    "a release ending in a line feed": lambda: change(
+        set_path("release", value="microcosm-us-2024\n")
+    ),
     "an unpaired surrogate in a target name": lambda: change(
         set_path("targets", 0, "name", value="usda.snap\ud800@2024")
     ),

@@ -51,7 +51,7 @@
         "name": {
           "maxLength": 1024,
           "minLength": 1,
-          "pattern": "^[^\\x00-\\x1F\\x7F]+$",
+          "pattern": "^[^\\x00-\\x1F\\x7F-\\x9F\\u2028\\u2029]+$",
           "title": "Name",
           "type": "string"
         },
@@ -108,14 +108,14 @@
         "name": {
           "maxLength": 1024,
           "minLength": 1,
-          "pattern": "^[^\\x00-\\x1F\\x7F]+$",
+          "pattern": "^[^\\x00-\\x1F\\x7F-\\x9F\\u2028\\u2029]+$",
           "title": "Name",
           "type": "string"
         },
         "reason": {
           "maxLength": 500,
           "minLength": 1,
-          "pattern": "^[^\\x00-\\x1F\\x7F]+$",
+          "pattern": "^[^\\x00-\\x1F\\x7F-\\x9F\\u2028\\u2029]+$",
           "title": "Reason",
           "type": "string"
         }
