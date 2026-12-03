@@ -27,6 +27,8 @@
     "README.md",
     "bun.lock",
     "provenance.json",
+    "src/calibration-drift-publication.test.ts",
+    "src/calibration-drift.test.ts",
     "src/calibration-tree-blob-etag.test.ts",
     "src/calibration-tree-latest.test.ts",
     "src/calibration-tree-latest.ts",
