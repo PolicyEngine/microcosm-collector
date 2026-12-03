@@ -268,7 +268,8 @@ US_BUILD = "us-cps-calibration-attempt-20261120T101500Z-3b3de63a"
 BUILD_MODEL_VERSION = "1.400.0"
 MEASURED_MODEL_VERSION = "1.459.0"
 DRIFT_REPORT_SHA256 = "9" * 64
-DRIFT_FOLDER = f"drift/{US_RELEASE}/{US_BUILD}/policyengine-us/{MEASURED_MODEL_VERSION}"
+# The emitter's drift_folder: package and version joined by "_" in one segment.
+DRIFT_FOLDER = f"drift/{US_RELEASE}/{US_BUILD}/policyengine-us_{MEASURED_MODEL_VERSION}"
 
 
 def drift_report_submission(**changes: Any) -> dict[str, Any]:
@@ -416,15 +417,18 @@ def test_a_drift_report_measures_another_model_version() -> None:
     "folder",
     [
         f"releases/{US_RELEASE}/{US_BUILD}",
-        f"drift/{US_RELEASE}/{US_BUILD}/policyengine-us/{BUILD_MODEL_VERSION}",
-        f"drift/{US_RELEASE}/{US_BUILD}/policyengine-uk/{MEASURED_MODEL_VERSION}",
-        f"drift/microcosm-us-2025/{US_BUILD}/policyengine-us/{MEASURED_MODEL_VERSION}",
-        f"drift/{US_RELEASE}/us-cps-calibration-attempt-other/policyengine-us/"
+        f"drift/{US_RELEASE}/{US_BUILD}/policyengine-us_{BUILD_MODEL_VERSION}",
+        f"drift/{US_RELEASE}/{US_BUILD}/policyengine-uk_{MEASURED_MODEL_VERSION}",
+        f"drift/microcosm-us-2025/{US_BUILD}/policyengine-us_{MEASURED_MODEL_VERSION}",
+        f"drift/{US_RELEASE}/us-cps-calibration-attempt-other/policyengine-us_"
         f"{MEASURED_MODEL_VERSION}",
+        # Package and version as two folders, not the emitter's one.
+        f"drift/{US_RELEASE}/{US_BUILD}/policyengine-us/{MEASURED_MODEL_VERSION}",
+        f"drift/{US_RELEASE}/{US_BUILD}/policyengine-us-{MEASURED_MODEL_VERSION}",
         f"drift/{US_RELEASE}/{US_BUILD}/policyengine-us",
         f"drift/{US_RELEASE}/{US_BUILD}/{MEASURED_MODEL_VERSION}",
         f"{DRIFT_FOLDER}/extra",
-        f"Drift/{US_RELEASE}/{US_BUILD}/policyengine-us/{MEASURED_MODEL_VERSION}",
+        f"Drift/{US_RELEASE}/{US_BUILD}/policyengine-us_{MEASURED_MODEL_VERSION}",
     ],
 )
 def test_a_drift_report_submission_names_its_drift_folder(folder: str) -> None:
@@ -433,9 +437,53 @@ def test_a_drift_report_submission_names_its_drift_folder(folder: str) -> None:
 
     with pytest.raises(
         ValidationError,
-        match=r"folder must be drift/<release>/<build_id>/<package>/<version>",
+        match=r"folder must be drift/<release>/<build_id>/<package>_<version>",
     ):
         SubmissionRequest.model_validate(submission)
+
+
+def with_measured_model(package: str, version: str) -> dict[str, Any]:
+    """A drift report submission measured under ``package`` ``version``, in
+    the folder the emitter writes for them."""
+
+    submission = drift_report_submission()
+    submission["provenance"]["models"]["build"]["package"] = package
+    submission["provenance"]["models"]["measured"] = {
+        "package": package,
+        "version": version,
+    }
+    submission["provenance"]["huggingface"]["folder"] = (
+        f"drift/{US_RELEASE}/{US_BUILD}/{package}_{version}"
+    )
+    return submission
+
+
+# A 63-character normalized version: "1" then 31 ".0" groups.
+LONG_MODEL_VERSION = "1" + ".0" * 31
+
+
+def test_a_drift_folder_s_model_segment_may_be_128_characters() -> None:
+    package = "p" * (128 - len("_") - len(LONG_MODEL_VERSION))
+
+    request = SubmissionRequest.model_validate(
+        with_measured_model(package, LONG_MODEL_VERSION)
+    )
+
+    assert request.provenance.huggingface is not None
+    assert request.provenance.huggingface.folder.endswith(
+        f"/{package}_{LONG_MODEL_VERSION}"
+    )
+
+
+def test_a_drift_folder_s_model_segment_is_at_most_128_characters() -> None:
+    # Each folder segment, as the emitter's identifier rule, is at most 128
+    # characters, so a package and version this long can't name a folder.
+    package = "p" * (129 - len("_") - len(LONG_MODEL_VERSION))
+
+    with pytest.raises(ValidationError, match="String should match pattern"):
+        SubmissionRequest.model_validate(
+            with_measured_model(package, LONG_MODEL_VERSION)
+        )
 
 
 def test_a_drift_folder_never_holds_an_equals_sign() -> None:
@@ -521,7 +569,7 @@ def test_model_versions_may_be_pre_post_or_development_releases(version: str) ->
     submission = drift_report_submission()
     submission["provenance"]["models"]["measured"]["version"] = version
     submission["provenance"]["huggingface"]["folder"] = (
-        f"drift/{US_RELEASE}/{US_BUILD}/policyengine-us/{version}"
+        f"drift/{US_RELEASE}/{US_BUILD}/policyengine-us_{version}"
     )
 
     request = SubmissionRequest.model_validate(submission)
