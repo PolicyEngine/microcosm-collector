@@ -153,6 +153,15 @@ REFUSED_DOCUMENTS = {
     "a control character in a reason": lambda: change(
         set_path("not_measured", 0, "reason", value="left out\u007f")
     ),
+    "a next-line character in a target name": lambda: change(
+        set_path("targets", 0, "name", value="usda.snap\u0085@2024")
+    ),
+    "a line separator in a reason": lambda: change(
+        set_path("not_measured", 0, "reason", value="left\u2028out")
+    ),
+    "a paragraph separator in a not-measured name": lambda: change(
+        set_path("not_measured", 0, "name", value="jct\u2029@2024")
+    ),
     "an unpaired surrogate in a target name": lambda: change(
         set_path("targets", 0, "name", value="usda.snap\ud800@2024")
     ),

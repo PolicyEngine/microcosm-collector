@@ -39,7 +39,7 @@ from telemetry_collector.worker import (
     run_job,
 )
 from tests.fakes import FakeIntakeObjectStore, FakeSubmissionStore
-from tests.test_submissions import calibration_submission
+from tests.test_submissions import calibration_submission, drift_report_submission
 
 LEASE_SECONDS = 600.0
 
@@ -97,6 +97,20 @@ def accepted_job_id(store: SubmissionStore) -> str:
     accepted = store.accept_submission(record.submission_id, generations())
     assert accepted.job_id is not None
     return accepted.job_id
+
+
+def test_a_drift_report_submission_records_both_model_versions(
+    store: SubmissionStore,
+) -> None:
+    submission = drift_report_submission()
+
+    record, _ = store.create_submission(
+        SubmissionRequest.model_validate(submission), builder()
+    )
+
+    assert record.kind == "drift-report"
+    assert record.provenance == submission["provenance"]
+    assert record.provenance["models"]["measured"]["version"] == "1.459.0"
 
 
 def test_creating_a_submission_records_it_awaiting_upload(

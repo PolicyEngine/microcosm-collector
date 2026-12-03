@@ -566,6 +566,8 @@ def test_other_kinds_record_exactly_their_five_provenance_keys() -> None:
 
         assert request.provenance.to_document() == submission["provenance"]
         assert "models" not in request.provenance.to_document()
+        # Any caller that dumps the model gets the same five keys.
+        assert request.provenance.model_dump(mode="json") == submission["provenance"]
 
 
 def test_submission_id_ignores_file_order() -> None:
