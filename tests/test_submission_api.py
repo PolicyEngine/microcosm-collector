@@ -564,8 +564,9 @@ def drift_report_with_real_digest() -> dict[str, Any]:
 def test_a_drift_report_is_accepted_and_kept_in_intake_storage(
     harness: IntakeHarness,
 ) -> None:
-    # Until a drift handler is registered (tracker 7d · 2), the worker checks
-    # the report's bytes and keeps it in intake storage for reprocessing.
+    # Without the calibration tree Blob token the worker has no drift handler,
+    # so it checks the report's bytes and keeps it in intake storage for
+    # reprocessing.
     submission = drift_report_with_real_digest()
     submission_id = derive_submission_id(SubmissionRequest.model_validate(submission))
 

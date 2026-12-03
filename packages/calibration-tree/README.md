@@ -157,6 +157,48 @@ with a 60-second cache. `src/calibration-tree-releases-record-copy.ts` is the
 command the collector replaces the copy with. Its opening comment describes its
 two steps and its exit codes.
 
+## Drift reports
+
+A drift report measures one published build under one newer version of its
+country model package. The collector stores each report it accepts, as
+submitted, as one document per submission, written with the store's private
+access like every object in the store:
+
+```text
+calibration-drift/<country>/<release>/<build>/<package>_<version>/<submission ID>.json
+```
+
+and lists it in `calibration-drift/manifest.json`, apart from the tree
+manifest. `src/calibration-drift.ts` describes both and holds their types;
+`src/calibration-drift-blob.ts` reads them:
+
+```ts
+import {
+  readCalibrationDriftManifest,
+  readCalibrationDriftReport,
+} from "@policyengine/calibration-tree/calibration-drift-blob";
+import { newestCalibrationDriftReports } from "@policyengine/calibration-tree/calibration-drift";
+
+const { manifest } = await readCalibrationDriftManifest({ token });
+for (const build of manifest.countries.us?.builds ?? []) {
+  for (const { measuredModelVersion, report: entry } of newestCalibrationDriftReports(build)) {
+    const report = await readCalibrationDriftReport({ entry, token });
+  }
+}
+```
+
+The manifest lists, for each build (`release` and `buildId`;
+`calibrationDriftReleaseId` gives the tree manifest's `<release>/<build>`),
+each measured model version with every report of it, newest first, and its
+`newestSubmissionId`: the latest computed, then the latest accepted, then by
+submission ID. `readCalibrationDriftReport` checks the document against its
+entry's SHA-256 and byte count, and the report against the format
+(`parseCalibrationDriftReport`). A manifest read uses the store's cache unless
+it passes `consistent: true`, and the manifest is written with a 60-second
+cache. `src/calibration-drift-publication.ts` is the command the collector
+stores a report with. Its opening comment describes its request, its answer
+and its exit codes.
+
 ## Development
 
 ```bash

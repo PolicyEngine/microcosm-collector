@@ -466,9 +466,9 @@ submissions build calibration trees ("Building trees from submissions") and
 `releases-record` submissions move a country's latest tree ("Moving the
 latest when releases.json changes"), and where it has its private Orrery
 bucket, `orrery-inputs` submissions publish Orrery graph files ("Publishing
-Orrery graph files"). Otherwise a kind's submissions are only checked and
-kept in intake storage, as `drift-report` submissions always are until a
-handler is registered for them (the contract's "Drift reports").
+Orrery graph files"). With the same Blob token, `drift-report` submissions
+write drift reports to the calibration tree store ("Storing drift reports").
+Otherwise a kind's submissions are only checked and kept in intake storage.
 
 Intake is off unless `COLLECTOR_INTAKE_ENABLED` is exactly `1`. While it is
 off, the collector reads no other intake setting, and the token exchange for
@@ -505,7 +505,7 @@ bucket.
 | `COLLECTOR_WORKER_INVOKER_SERVICE_ACCOUNT` | service, operations | the account whose OAuth token each Cloud Task uses to run the worker job | `TELEMETRY_WORKER_INVOKER_SERVICE_ACCOUNT` |
 | `COLLECTOR_WORKER_JOB_ID` | worker | set on each execution by its Cloud Task | not set by the deploy |
 | `DATABASE_URL` | worker, operations, Orrery read service | the runtime database secret, as for the service | `TELEMETRY_DATABASE_SECRET_NAME` |
-| `COLLECTOR_CALIBRATION_TREE_BLOB_TOKEN` | worker | the read-write token of the environment's own calibration tree Vercel Blob store, a Secret Manager secret; without it, `calibration-diagnostics` and `releases-record` submissions stay in intake storage (see "Building trees from submissions" and "Moving the latest when releases.json changes") | `TELEMETRY_CALIBRATION_TREE_BLOB_SECRET_NAME`, the secret's name |
+| `COLLECTOR_CALIBRATION_TREE_BLOB_TOKEN` | worker | the read-write token of the environment's own calibration tree Vercel Blob store, a Secret Manager secret; without it, `calibration-diagnostics`, `releases-record` and `drift-report` submissions stay in intake storage (see "Building trees from submissions", "Moving the latest when releases.json changes" and "Storing drift reports") | `TELEMETRY_CALIBRATION_TREE_BLOB_SECRET_NAME`, the secret's name |
 | `COLLECTOR_SLACK_RELEASE_WEBHOOKS` | worker | a JSON object from country code to that country's Slack incoming-webhook address, a Secret Manager secret; only `post-release-alerts` reads it, and refuses to run without it (see "Posting Slack release alerts") | `TELEMETRY_SLACK_RELEASE_WEBHOOKS_SECRET_NAME`, the secret's name |
 | `COLLECTOR_ORRERY_BUCKET` | worker, Orrery read service | the name of the environment's private Orrery bucket. For the worker, the bucket it publishes Orrery graph files to; without it, `orrery-inputs` submissions stay in intake storage (see "Publishing Orrery graph files"). For the Orrery read service, the bucket it serves them from; it refuses to start without it (see "Serving Orrery graph files"). The service doesn't get it | `TELEMETRY_ORRERY_BUCKET` |
 
@@ -1962,6 +1962,70 @@ execution wrote it. An execution that finds the copy already at the head writes
 nothing. A country gets its first copy when a release run, a
 `releases-record` submission or the backfill's first step ("Backfilling
 calibration trees from Hugging Face") next runs for it.
+
+### Storing drift reports
+
+Where the worker job has its calibration tree Blob token, each `drift-report`
+submission (the contract's "Drift reports") is written to the calibration
+tree store by `telemetry_collector.calibration_drift`, so the dashboard can
+show each build's drift under each newer model version. The handler:
+
+- keeps the report in intake storage, with a `reason`, when its country has
+  no release repo the collector lists (`country_not_registered`), or when the
+  disclosure rules make it private (`not_public`; they make every drift
+  report public);
+- rejects the submission when its Hugging Face repo is not its country's
+  release repo (`repo_not_registered`), when the report breaks the drift
+  report format (`drift_report_refused`), or when it names another country,
+  release, build or model version than its provenance
+  (`provenance_mismatch`);
+- otherwise runs the package's drift publication command
+  (`src/calibration-drift-publication.ts`) with the Blob token, inside the
+  Postgres transaction lock every calibration tree writer takes.
+
+The command stores the submitted bytes unchanged as one document per
+submission, which is never replaced:
+
+```text
+calibration-drift/<country>/<release>/<build>/<package>_<version>/<submission ID>.json
+```
+
+where `<package>_<version>` is the measured model version. Like every object
+in the store, the document is written with private access, so only holders of
+the store's token read it; the dashboard reads it on its server and shows it
+without sign-in, which is why a report the disclosure rules make private stays
+in intake storage. It then lists the
+report in `calibration-drift/manifest.json`, a manifest of its own (schema 1),
+so the tree manifest and its readers are unchanged. The drift manifest lists
+every report of each build under each measured model version, newest first,
+and names the newest: the latest computed (the report's `computed_at`), then
+the latest accepted, then by submission ID. A build measured under one
+version again, as after the drift command changed, keeps both reports. The
+drift manifest is replaced only while it is still the version the command
+read, on each of its two attempts.
+
+| What the store holds for the submission | What the command does | `outcome` |
+|---|---|---|
+| Nothing | writes the document, then the manifest entry | `stored` |
+| The document, from an earlier attempt | writes the manifest entry | `stored`, with `document_created` false |
+| The document and its entry | writes nothing | `already_stored` |
+| A document with other bytes | writes nothing; the submission is rejected (`drift_report_refused`) | |
+| A manifest entry for the submission with other details, or under another build or version | writes nothing to the manifest; the command exits 3, as below | |
+
+Any other failure, such as the store not answering, a stored drift manifest
+this package version cannot read or that lists the submission with other
+details, or another writer changing the manifest on both of the command's
+attempts, returns the job for another attempt; after the worker's last
+attempt the job ends `failed`, not `rejected`, since the report itself is
+not at fault; it can be reprocessed once the store is repaired. A job's result names the document (`path`, `sha256`,
+`bytes`), its visibility and the newest report of its build and version
+(`newest_submission_id`). `@policyengine/calibration-tree` 0.1.7 reads the
+manifest with `readCalibrationDriftManifest` and a report with
+`readCalibrationDriftReport` (its README's "Drift reports").
+
+Reports accepted before the handler was deployed stay in intake storage
+until an operator runs `python -m telemetry_collector.operations reprocess
+--kind drift-report --intake-only` (the contract's "Reprocessing").
 
 ### Backfilling calibration trees from Hugging Face
 
