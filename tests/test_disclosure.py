@@ -20,6 +20,16 @@ def test_calibration_trees_may_be_public_whether_or_not_licensed(
     )
 
 
+@pytest.mark.parametrize("licensed_data", [True, False])
+def test_drift_reports_may_be_public_whether_or_not_licensed(
+    licensed_data: bool,
+) -> None:
+    # A drift report holds weighted totals and per-target values, as a
+    # calibration tree does; the UK's copy on Hugging Face stays private only
+    # because its whole repository is.
+    assert output_visibility("drift_report", licensed_data=licensed_data) == "public"
+
+
 def test_orrery_artifacts_of_licensed_builds_stay_private() -> None:
     # Served only to microcosm-runs, which shows them only to people signed
     # in with policyengine.org Google accounts (tracker 2b · 7 and 4b · 3);
