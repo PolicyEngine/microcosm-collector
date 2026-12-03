@@ -186,6 +186,12 @@ async function store(
 
 // A manifest already holding another submission's report of the same build.
 async function manifestWithOtherReport(): Promise<string> {
+  return await manifestListing(OTHER_SUBMISSION);
+}
+
+// A manifest listing `submissionId` with a report of the same build whose
+// SHA-256 is not that of reportBytes().
+async function manifestListing(submissionId: string): Promise<string> {
   const drift = await driftModule();
   const { manifest } = drift.withCalibrationDriftReport(drift.emptyCalibrationDriftManifest(), {
     country: "us",
@@ -194,7 +200,7 @@ async function manifestWithOtherReport(): Promise<string> {
     modelPackage: "policyengine-us",
     measuredModelVersion: "1.459.0",
     entry: {
-      submissionId: OTHER_SUBMISSION,
+      submissionId,
       buildModelVersion: "1.400.0",
       year: 2024,
       computedAt: "2026-12-04T06:00:00Z",
@@ -202,7 +208,7 @@ async function manifestWithOtherReport(): Promise<string> {
       hfRepo: "policyengine/populace-us",
       hfCommitSha: HF_COMMIT,
       hfFolder: HF_FOLDER,
-      path: `calibration-drift/us/${RELEASE}/${BUILD}/policyengine-us_1.459.0/${OTHER_SUBMISSION}.json`,
+      path: `calibration-drift/us/${RELEASE}/${BUILD}/policyengine-us_1.459.0/${submissionId}.json`,
       sha256: "8".repeat(64),
       bytes: 100,
     },
@@ -506,6 +512,34 @@ test.each([
     command.calibrationDriftPublicationMain([requestFile()], WITH_TOKEN, blobs.client()));
 
   expect(exitCode).toBe(3);
+});
+
+// The document is stored before the listing; a manifest that already lists
+// the submission with other details disagrees with the store, so the store is
+// retried rather than the submission rejected.
+test("a stored manifest listing the submission with other details fails the store without a refusal", async () => {
+  const drift = await driftModule();
+  const blobs = new InMemoryBlobStore();
+  const listed = await manifestListing(SUBMISSION);
+  blobs.store(MANIFEST_PATH, new TextEncoder().encode(listed));
+
+  const error = await store(blobs).catch((caught: unknown) => caught);
+
+  expect(error).not.toBeInstanceOf(drift.CalibrationDriftRefusedError);
+  expect(error).toBeInstanceOf(Error);
+  expect(blobs.text(MANIFEST_PATH)).toBe(listed);
+});
+
+test("the command exits 3 when the stored manifest lists the submission with other details", async () => {
+  const command = await commandModule();
+  const blobs = new InMemoryBlobStore();
+  blobs.store(MANIFEST_PATH, new TextEncoder().encode(await manifestListing(SUBMISSION)));
+
+  const { exitCode, printed } = await printedBy(() =>
+    command.calibrationDriftPublicationMain([requestFile()], WITH_TOKEN, blobs.client()));
+
+  expect(exitCode).toBe(3);
+  expect(printed).toEqual([]);
 });
 
 test("the command exits 3 when the store cannot be written", async () => {

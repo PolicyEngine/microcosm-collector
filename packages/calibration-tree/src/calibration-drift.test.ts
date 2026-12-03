@@ -327,15 +327,30 @@ test("adding a report already listed changes nothing", async () => {
   expect(drift.serializeCalibrationDriftManifest(again.manifest)).toBe(drift.serializeCalibrationDriftManifest(once));
 });
 
-test("a submission listed with other details is refused", async () => {
+// A submission ID names one submission, so a manifest listing it with other
+// details disagrees with the store; that is no fault of the report.
+test("a submission listed with other details is a listing conflict, not a refusal", async () => {
   const drift = await driftModule();
   const once = drift.withCalibrationDriftReport(drift.emptyCalibrationDriftManifest(), await reportRecord()).manifest;
 
-  const changed = await reportRecord({ sha256: "8".repeat(64) });
-  expect(() => drift.withCalibrationDriftReport(once, changed)).toThrow(drift.CalibrationDriftRefusedError);
-  const elsewhere = await reportRecord({ measuredModelVersion: "1.460.0" });
-  expect(() => drift.withCalibrationDriftReport(once, elsewhere)).toThrow(drift.CalibrationDriftRefusedError);
+  for (const record of [
+    await reportRecord({ sha256: "8".repeat(64) }),
+    await reportRecord({ measuredModelVersion: "1.460.0" }),
+  ]) {
+    const error = thrownBy(() => drift.withCalibrationDriftReport(once, record));
+    expect(error).not.toBeInstanceOf(drift.CalibrationDriftRefusedError);
+    expect((error as Error).constructor).toBe(drift.CalibrationDriftListingConflictError);
+  }
 });
+
+function thrownBy(run: () => unknown): unknown {
+  try {
+    run();
+  } catch (error) {
+    return error;
+  }
+  return undefined;
+}
 
 async function storedManifest(): Promise<Record<string, any>> {
   const drift = await driftModule();
