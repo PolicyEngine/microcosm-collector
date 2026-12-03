@@ -480,6 +480,34 @@ test("the command exits 2 for a report it refuses", async () => {
   expect(printed).toEqual([]);
 });
 
+// A manifest the reader refuses, such as one a newer package wrote, is no
+// fault of the report: the store is retried, never the submission rejected.
+test("a stored manifest the reader refuses fails the store without a refusal", async () => {
+  const drift = await driftModule();
+  const blobs = new InMemoryBlobStore();
+  blobs.store(MANIFEST_PATH, new TextEncoder().encode(JSON.stringify({ schemaVersion: 2, countries: {} })));
+
+  const error = await store(blobs).catch((caught: unknown) => caught);
+
+  expect(error).toBeInstanceOf(Error);
+  expect(error).not.toBeInstanceOf(drift.CalibrationDriftRefusedError);
+  expect(blobs.puts.filter((put) => put.pathname === MANIFEST_PATH)).toEqual([]);
+});
+
+test.each([
+  ["is not JSON", "not json"],
+  ["has another schema version", JSON.stringify({ schemaVersion: 2, countries: {} })],
+])("the command exits 3 when the stored manifest %s", async (_case, stored) => {
+  const command = await commandModule();
+  const blobs = new InMemoryBlobStore();
+  blobs.store(MANIFEST_PATH, new TextEncoder().encode(stored));
+
+  const { exitCode } = await printedBy(() =>
+    command.calibrationDriftPublicationMain([requestFile()], WITH_TOKEN, blobs.client()));
+
+  expect(exitCode).toBe(3);
+});
+
 test("the command exits 3 when the store cannot be written", async () => {
   const command = await commandModule();
   const blobs = new InMemoryBlobStore();

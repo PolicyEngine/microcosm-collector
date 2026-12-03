@@ -187,6 +187,7 @@ test.each([
   ["a year that is not a whole number", { year: 2024.5 }],
   ["a computed time that is not UTC", { computed_at: "2026-12-08T06:00:00+01:00" }],
   ["a computed time that is no date", { computed_at: "2026-13-40T06:00:00Z" }],
+  ["a computed time in year 0, which the collector refuses", { computed_at: "0000-01-01T00:00:00Z" }],
   ["no headline totals", { headline_totals: [] }],
   ["a headline total named twice", {
     headline_totals: [
@@ -214,6 +215,16 @@ test.each([
 
   expect(() => drift.parseCalibrationDriftReport(document)).toThrow(drift.CalibrationDriftRefusedError);
 });
+
+// The collector's parser reads any year from 1 to 9999.
+test.each(["0001-01-01T00:00:00Z", "0099-12-31T23:59:59.999999Z", "9999-12-31T23:59:59Z"])(
+  "the format accepts a report computed at %s, as the collector does",
+  async (computedAt) => {
+    const drift = await driftModule();
+
+    expect(() => drift.parseCalibrationDriftReport(report({ computed_at: computedAt }))).not.toThrow();
+  },
+);
 
 // The drift manifest -----------------------------------------------------------------
 
