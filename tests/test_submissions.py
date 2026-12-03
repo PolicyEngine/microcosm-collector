@@ -484,6 +484,14 @@ def test_model_packages_are_normalized_distribution_names(package: str) -> None:
         "1.459.",
         "",
         "1." + "0" * 64,
+        # Leading zeros: PEP 440 reads 1.459.00 as 1.459.0, so neither is
+        # normalized and one version could be spelled two ways.
+        "01.459.0",
+        "1.0459.0",
+        "1.459.00",
+        "1.459.0rc01",
+        "1.459.0.post01",
+        "1.459.0.dev01",
     ],
 )
 def test_model_versions_are_normalized_public_versions(version: str) -> None:
@@ -498,7 +506,16 @@ def test_model_versions_are_normalized_public_versions(version: str) -> None:
 
 @pytest.mark.parametrize(
     "version",
-    ["2", "1.459.0rc1", "1.459.0a2", "1.459.0b3", "1.459.0.post1", "2.0.dev4"],
+    [
+        "2",
+        "0.1.0",
+        "1.459.0rc1",
+        "1.459.0a2",
+        "1.459.0b3",
+        "1.459.0.post1",
+        "2.0.dev4",
+        "10.460.100",
+    ],
 )
 def test_model_versions_may_be_pre_post_or_development_releases(version: str) -> None:
     submission = drift_report_submission()

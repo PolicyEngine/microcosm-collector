@@ -9,6 +9,7 @@ from typing import Any
 
 import jsonschema
 import pytest
+
 from telemetry_collector.drift_reports import (
     DRIFT_REPORT_EXAMPLE_PATH,
     DRIFT_REPORT_SCHEMA_PATH,
@@ -17,7 +18,6 @@ from telemetry_collector.drift_reports import (
     drift_report_json_schema,
     parse_drift_report,
 )
-
 from telemetry_collector.submissions import MEBIBYTE, ROLE_RULES
 
 
@@ -144,6 +144,18 @@ REFUSED_DOCUMENTS = {
     "a headline total given twice": lambda: change(repeat_first_headline_total),
     "an empty target name": lambda: change(set_path("targets", 0, "name", value="")),
     "an empty reason": lambda: change(set_path("not_measured", 0, "reason", value="")),
+    "a NUL in a target name": lambda: change(
+        set_path("targets", 0, "name", value="usda.snap\u0000@2024")
+    ),
+    "a newline in a not-measured name": lambda: change(
+        set_path("not_measured", 0, "name", value="jct\n@2024")
+    ),
+    "a control character in a reason": lambda: change(
+        set_path("not_measured", 0, "reason", value="left out\u007f")
+    ),
+    "an unpaired surrogate in a target name": lambda: change(
+        set_path("targets", 0, "name", value="usda.snap\ud800@2024")
+    ),
     "a headline name with capitals": lambda: change(
         set_path("headline_totals", 0, "name", value="Household_Net_Income")
     ),
