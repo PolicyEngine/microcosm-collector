@@ -26,13 +26,16 @@ each measured version:
   takes, so writers add to the store's manifests one at a time. A report
   already stored for the submission succeeds as ``already_stored``, so
   reprocessing writes nothing new; a document already stored with other
-  bytes rejects the submission. Any other failure returns the job for
-  another attempt.
+  bytes rejects the submission. Any other failure, including a stored
+  manifest that already lists the submission with other details, returns
+  the job for another attempt.
 
 The worker registers the handler only where
 ``COLLECTOR_CALIBRATION_TREE_BLOB_TOKEN`` is set (``registered_handlers``,
-which ``telemetry_collector.handlers`` reads). It reads nothing from Hugging
-Face, so it needs no read token of its own.
+which ``telemetry_collector.handlers`` reads). The handler itself reads
+nothing from Hugging Face, but the calibration tree handlers registered
+under the same token need ``COLLECTOR_HF_READ_TOKEN``, so a worker with the
+Blob token still needs the read token to start.
 """
 
 from __future__ import annotations

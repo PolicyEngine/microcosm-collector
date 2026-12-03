@@ -8,7 +8,9 @@ where the worker job has the setting it needs:
   where ``COLLECTOR_CALIBRATION_TREE_BLOB_TOKEN`` is set, which then also
   needs ``COLLECTOR_HF_READ_TOKEN``;
 - ``calibration_drift``: ``drift-report``, where
-  ``COLLECTOR_CALIBRATION_TREE_BLOB_TOKEN`` is set; it needs no read token;
+  ``COLLECTOR_CALIBRATION_TREE_BLOB_TOKEN`` is set; it reads nothing from
+  Hugging Face, but the worker still needs ``COLLECTOR_HF_READ_TOKEN`` for
+  the calibration tree handlers registered under the same token;
 - ``orrery_graphs``: ``orrery-inputs``, where ``COLLECTOR_ORRERY_BUCKET`` is
   set.
 """

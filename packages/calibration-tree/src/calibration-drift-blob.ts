@@ -282,9 +282,11 @@ async function listReport(options: {
  * drift manifest. Throws CalibrationDriftRefusedError, before anything is
  * written to the manifest, for a report the format refuses, a country that
  * is not registered, a submission that breaks the rules, or a document
- * already stored for the submission with other bytes. Any other error is one
- * that running again may get past; the document may then already be stored,
- * which the next run finds.
+ * already stored for the submission with other bytes. Any other error is no
+ * fault of the report, and running again may get past it; the document may
+ * then already be stored, which the next run finds. That includes
+ * CalibrationDriftListingConflictError, for a stored manifest that already
+ * lists the submission with other details, which needs the manifest repaired.
  */
 export async function storeCalibrationDriftReport(options: {
   submission: CalibrationDriftSubmission;

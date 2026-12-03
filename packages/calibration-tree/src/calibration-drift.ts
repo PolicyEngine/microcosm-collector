@@ -4,7 +4,7 @@
 // country model package: headline totals and every calibration target, each
 // computed with the build's weights under both versions. The collector accepts
 // it as a `drift-report` submission and stores the submitted bytes unchanged,
-// one private document per submission, at
+// one document per submission, written with the store's private access, at
 //
 //   calibration-drift/<country>/<release>/<build>/<package>_<version>/<submission ID>.json
 //
@@ -96,6 +96,13 @@ const ENTRY_KEYS = [
 
 /** A report, manifest or path the drift rules refuse. */
 export class CalibrationDriftRefusedError extends Error {}
+
+/**
+ * The manifest already lists the submission with other details, or under
+ * another build or version. A submission ID names one submission, so the
+ * manifest disagrees with the store; that is no fault of the report.
+ */
+export class CalibrationDriftListingConflictError extends Error {}
 
 export interface CalibrationDriftModelVersion {
   package: string;
@@ -541,7 +548,8 @@ function sameEntry(left: CalibrationDriftReportEntry, right: CalibrationDriftRep
 /**
  * The manifest with `record` listed, and whether it was added. A report
  * already listed with the same details leaves the manifest as it is; one
- * listed with other details, or under another build or version, is refused.
+ * listed with other details, or under another build or version, throws
+ * CalibrationDriftListingConflictError.
  */
 export function withCalibrationDriftReport(
   manifest: CalibrationDriftManifest,
@@ -561,7 +569,7 @@ export function withCalibrationDriftReport(
       const samePlace = build.release === release && build.buildId === buildId &&
         group.modelPackage === modelPackage && group.measuredModelVersion === measuredModelVersion;
       if (samePlace && sameEntry(listed, entry)) return { manifest, added: false };
-      refuse(`${entry.submissionId} is already listed with other details.`);
+      throw new CalibrationDriftListingConflictError(`${entry.submissionId} is already listed with other details.`);
     }
   }
   const updated: CalibrationDriftManifest = structuredClone(manifest);

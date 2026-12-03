@@ -161,7 +161,8 @@ two steps and its exit codes.
 
 A drift report measures one published build under one newer version of its
 country model package. The collector stores each report it accepts, as
-submitted, as one private document per submission:
+submitted, as one document per submission, written with the store's private
+access like every object in the store:
 
 ```text
 calibration-drift/<country>/<release>/<build>/<package>_<version>/<submission ID>.json

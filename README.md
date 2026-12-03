@@ -1983,14 +1983,18 @@ show each build's drift under each newer model version. The handler:
   (`src/calibration-drift-publication.ts`) with the Blob token, inside the
   Postgres transaction lock every calibration tree writer takes.
 
-The command stores the submitted bytes unchanged as one private document per
+The command stores the submitted bytes unchanged as one document per
 submission, which is never replaced:
 
 ```text
 calibration-drift/<country>/<release>/<build>/<package>_<version>/<submission ID>.json
 ```
 
-where `<package>_<version>` is the measured model version. It then lists the
+where `<package>_<version>` is the measured model version. Like every object
+in the store, the document is written with private access, so only holders of
+the store's token read it; the dashboard reads it on its server and shows it
+without sign-in, which is why a report the disclosure rules make private stays
+in intake storage. It then lists the
 report in `calibration-drift/manifest.json`, a manifest of its own (schema 1),
 so the tree manifest and its readers are unchanged. The drift manifest lists
 every report of each build under each measured model version, newest first,
@@ -2006,10 +2010,14 @@ version the command read.
 | The document, from an earlier attempt | writes the manifest entry | `stored`, with `document_created` false |
 | The document and its entry | writes nothing | `already_stored` |
 | A document with other bytes | writes nothing; the submission is rejected (`drift_report_refused`) | |
+| A manifest entry for the submission with other details, or under another build or version | writes nothing to the manifest; the command exits 3, as below | |
 
 Any other failure, such as the store not answering, a stored drift manifest
-this package version cannot read, or another writer changing the manifest on
-both of the command's attempts, returns the job for another attempt. A job's result names the document (`path`, `sha256`,
+this package version cannot read or that lists the submission with other
+details, or another writer changing the manifest on both of the command's
+attempts, returns the job for another attempt; after the worker's last
+attempt the job ends `failed`, not `rejected`, so it can be reprocessed once
+the store is repaired. A job's result names the document (`path`, `sha256`,
 `bytes`), its visibility and the newest report of its build and version
 (`newest_submission_id`). `@policyengine/calibration-tree` 0.1.7 reads the
 manifest with `readCalibrationDriftManifest` and a report with
