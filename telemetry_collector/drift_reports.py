@@ -5,10 +5,10 @@ country model package: headline totals and every calibration target, each
 computed with the build's weights under both versions. Microcosm's drift
 command is to write it and the emitter to submit it. The drift handler
 (``telemetry_collector.calibration_drift``) reads it with
-``parse_drift_report`` and writes it to the calibration tree Blob store. ``docs/artifact-submissions.md`` ("Drift reports")
-describes it, and ``contracts/drift-report/drift-report.schema.json`` is its
-JSON Schema, written from these models by
-``tools/update-drift-report-schema.py``.
+``parse_drift_report`` and writes it to the calibration tree Blob store.
+``docs/artifact-submissions.md`` ("Drift reports") describes it, and
+``contracts/drift-report/drift-report.schema.json`` is its JSON Schema,
+written from these models by ``tools/update-drift-report-schema.py``.
 """
 
 from __future__ import annotations

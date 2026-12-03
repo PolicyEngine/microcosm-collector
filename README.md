@@ -2000,9 +2000,9 @@ so the tree manifest and its readers are unchanged. The drift manifest lists
 every report of each build under each measured model version, newest first,
 and names the newest: the latest computed (the report's `computed_at`), then
 the latest accepted, then by submission ID. A build measured under one
-version again, as after the drift command changed, keeps both reports. Like
-the tree manifest, the drift manifest is replaced only while it is still the
-version the command read.
+version again, as after the drift command changed, keeps both reports. The
+drift manifest is replaced only while it is still the version the command
+read, on each of its two attempts.
 
 | What the store holds for the submission | What the command does | `outcome` |
 |---|---|---|
@@ -2016,8 +2016,8 @@ Any other failure, such as the store not answering, a stored drift manifest
 this package version cannot read or that lists the submission with other
 details, or another writer changing the manifest on both of the command's
 attempts, returns the job for another attempt; after the worker's last
-attempt the job ends `failed`, not `rejected`, so it can be reprocessed once
-the store is repaired. A job's result names the document (`path`, `sha256`,
+attempt the job ends `failed`, not `rejected`, since the report itself is
+not at fault; it can be reprocessed once the store is repaired. A job's result names the document (`path`, `sha256`,
 `bytes`), its visibility and the newest report of its build and version
 (`newest_submission_id`). `@policyengine/calibration-tree` 0.1.7 reads the
 manifest with `readCalibrationDriftManifest` and a report with
