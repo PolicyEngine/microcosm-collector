@@ -45,6 +45,13 @@ const DEFAULT_CLIENT: CalibrationTreeBlobClient = { get, put };
 /** Another writer kept changing the drift manifest; nothing of this report was listed. */
 export class CalibrationDriftManifestConflictError extends Error {}
 
+/**
+ * The stored drift manifest is not one this package reads, as when a newer
+ * package wrote it. No fault of a report being stored, so it is never a
+ * CalibrationDriftRefusedError.
+ */
+export class CalibrationDriftManifestUnreadableError extends Error {}
+
 /** The submission a report came from, as the collector recorded it. */
 export interface CalibrationDriftSubmission {
   submissionId: string;
@@ -130,10 +137,15 @@ export async function readCalibrationDriftManifest(options: {
   if (consistent && (!etag || etag.startsWith("W/"))) {
     throw new Error(`${CALIBRATION_DRIFT_MANIFEST_PATH} was read without a strong ETag.`);
   }
-  return {
-    manifest: parseCalibrationDriftManifest(JSON.parse(new TextDecoder().decode(bytes))),
-    etag: etag ?? null,
-  };
+  let manifest: CalibrationDriftManifest;
+  try {
+    manifest = parseCalibrationDriftManifest(JSON.parse(new TextDecoder().decode(bytes)));
+  } catch (error) {
+    throw new CalibrationDriftManifestUnreadableError(
+      `${CALIBRATION_DRIFT_MANIFEST_PATH} cannot be read: ${error instanceof Error ? error.message : String(error)}`,
+    );
+  }
+  return { manifest, etag: etag ?? null };
 }
 
 /** A listed report, read and checked against its entry's SHA-256 and byte count. */

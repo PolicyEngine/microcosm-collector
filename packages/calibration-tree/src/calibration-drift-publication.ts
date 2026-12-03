@@ -29,8 +29,9 @@
 //      nothing was read from the store;
 //   2  the drift rules refuse the report, or its document is already stored
 //      with other bytes; nothing was listed;
-//   3  anything else, including any error from the store and another writer
-//      changing the manifest on each attempt; running again may succeed.
+//   3  anything else, including any error from the store, a stored manifest
+//      this package cannot read, and another writer changing the manifest on
+//      each attempt; running again may succeed.
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 

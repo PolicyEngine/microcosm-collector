@@ -2007,9 +2007,9 @@ version the command read.
 | The document and its entry | writes nothing | `already_stored` |
 | A document with other bytes | writes nothing; the submission is rejected (`drift_report_refused`) | |
 
-Any other failure, such as the store not answering or another writer
-changing the manifest on both of the command's attempts, returns the job for
-another attempt. A job's result names the document (`path`, `sha256`,
+Any other failure, such as the store not answering, a stored drift manifest
+this package version cannot read, or another writer changing the manifest on
+both of the command's attempts, returns the job for another attempt. A job's result names the document (`path`, `sha256`,
 `bytes`), its visibility and the newest report of its build and version
 (`newest_submission_id`). `@policyengine/calibration-tree` 0.1.7 reads the
 manifest with `readCalibrationDriftManifest` and a report with

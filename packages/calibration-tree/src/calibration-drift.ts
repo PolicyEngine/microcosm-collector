@@ -247,14 +247,21 @@ function wholeNumber(value: unknown, label: string, minimum: number, maximum: nu
   return value as number;
 }
 
-/** A UTC time's milliseconds and the microseconds beyond them, or null. */
+/**
+ * A UTC time's milliseconds and the microseconds beyond them, or null. Years
+ * run from 1 to 9999, as Python's datetime reads them.
+ */
 function utcTime(value: string): [number, number] | null {
   const match = UTC_TIMESTAMP_RE.exec(value);
   if (!match) return null;
   const [year, month, day, hour, minute, second] = match.slice(1, 7).map(Number);
+  if (year < 1) return null;
   const fraction = (match[7] ?? "").padEnd(6, "0");
-  const milliseconds = Date.UTC(year, month - 1, day, hour, minute, second, Number(fraction.slice(0, 3)));
-  const date = new Date(milliseconds);
+  // Date.UTC would read years 0 to 99 as 1900 to 1999; setUTCFullYear doesn't.
+  const date = new Date(0);
+  date.setUTCFullYear(year, month - 1, day);
+  date.setUTCHours(hour, minute, second, Number(fraction.slice(0, 3)));
+  const milliseconds = date.getTime();
   if (
     date.getUTCFullYear() !== year || date.getUTCMonth() !== month - 1 || date.getUTCDate() !== day ||
     date.getUTCHours() !== hour || date.getUTCMinutes() !== minute || date.getUTCSeconds() !== second
