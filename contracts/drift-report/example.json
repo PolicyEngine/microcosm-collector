@@ -1,0 +1,49 @@
+{
+  "schema_version": 1,
+  "country_code": "US",
+  "release": "microcosm-us-2024",
+  "build_id": "us-cps-calibration-attempt-20261120T101500Z-3b3de63a",
+  "models": {
+    "build": {"package": "policyengine-us", "version": "1.400.0"},
+    "measured": {"package": "policyengine-us", "version": "1.459.0"}
+  },
+  "year": 2024,
+  "computed_at": "2026-12-08T06:00:00Z",
+  "headline_totals": [
+    {
+      "name": "household_net_income",
+      "build_model_value": 15120000000000.0,
+      "measured_model_value": 15134000000000.0
+    },
+    {
+      "name": "income_tax",
+      "build_model_value": 2210000000000.0,
+      "measured_model_value": 2198000000000.0
+    },
+    {
+      "name": "snap",
+      "build_model_value": 99800000000.0,
+      "measured_model_value": 101200000000.0
+    }
+  ],
+  "targets": [
+    {
+      "name": "irs.soi.adjusted_gross_income.all_returns@2024",
+      "target_value": 15400000000000.0,
+      "build_model_value": 15381000000000.0,
+      "measured_model_value": 15381000000000.0
+    },
+    {
+      "name": "usda.snap.benefits.total@2024",
+      "target_value": 100300000000.0,
+      "build_model_value": 99800000000.0,
+      "measured_model_value": 101200000000.0
+    }
+  ],
+  "not_measured": [
+    {
+      "name": "jct.tax_expenditures.salt_deduction@2024",
+      "reason": "One of the 11 JCT tax-expenditure targets, which drift reports do not measure."
+    }
+  ]
+}

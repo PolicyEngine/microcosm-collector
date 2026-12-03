@@ -189,7 +189,7 @@ def new_submission_values(
         "owner_hf_id": principal.user_id,
         "owner_hf_username": principal.username,
         "licensed_data": request.licensed_data,
-        "provenance": request.provenance.model_dump(mode="json"),
+        "provenance": request.provenance.to_document(),
         "files": request.sorted_files(),
         "files_sha256": files_digest(request.files),
         "status": "awaiting_upload",

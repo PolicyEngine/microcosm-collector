@@ -4,6 +4,9 @@ Workers record the visibility this module gives for every output, so the
 calibration tree handler and the Orrery graph handler apply the same rules:
 
 - calibration trees may be public, including those built from licensed data;
+- drift reports may be public likewise: like a calibration tree, a report holds
+  weighted totals and per-target values, not records. A UK report's copy on
+  Hugging Face is private only because its whole repository is;
 - an Orrery graph file of a licensed build is private: it stays in the
   collector's private Orrery bucket, served only to microcosm-runs by the
   Orrery read service, a separate Cloud Run service whose IAM policy grants
@@ -23,7 +26,9 @@ from __future__ import annotations
 
 from typing import Literal, get_args
 
-OutputKind = Literal["calibration_tree", "orrery_artifact", "native_evidence"]
+OutputKind = Literal[
+    "calibration_tree", "drift_report", "orrery_artifact", "native_evidence"
+]
 OutputVisibility = Literal["public", "private"]
 #: Every visibility a worker records, in the order the database checks them.
 OUTPUT_VISIBILITIES: tuple[OutputVisibility, ...] = get_args(OutputVisibility)

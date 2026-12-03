@@ -43,7 +43,11 @@ INTAKE_ONLY_HANDLER = "intake-only"
 #: (``reproject-past-builds``). No Hugging Face user has this ID.
 COLLECTOR_OWNER_HF_ID = "microcosm-collector"
 
-SubmissionKind = Literal["calibration-diagnostics", "orrery-inputs", "releases-record"]
+SubmissionKind = Literal[
+    "calibration-diagnostics", "orrery-inputs", "releases-record", "drift-report"
+]
+#: The kind whose provenance names two model versions (``provenance.models``).
+DRIFT_REPORT_KIND = "drift-report"
 SubmissionStatus = Literal[
     "awaiting_upload", "queued", "processing", "succeeded", "rejected", "failed"
 ]
@@ -66,6 +70,18 @@ HUGGINGFACE_REPO_PATTERN = rf"^{HUGGINGFACE_REPO_PART}/{HUGGINGFACE_REPO_PART}$"
 GIT_COMMIT_PATTERN = r"^[0-9a-f]{40}$"
 HUGGINGFACE_FOLDER_PATTERN = rf"^{BUILD_IDENTIFIER}(/{BUILD_IDENTIFIER})*$"
 MAX_HUGGINGFACE_FOLDER_CHARACTERS = 512
+#: A model package's distribution name in normalized form (PEP 503): lower
+#: case letters and digits in runs joined by single hyphens, such as
+#: ``policyengine-us``. Each is also a Hugging Face folder segment.
+MODEL_PACKAGE_PATTERN = r"^[a-z0-9]+(-[a-z0-9]+)*$"
+MAX_MODEL_PACKAGE_CHARACTERS = 128
+#: A model version: a PEP 440 public version in normalized form, with no
+#: epoch and no local part, such as ``1.459.0``, ``2.0.0rc1`` or
+#: ``1.2.3.post1``. Each is also a Hugging Face folder segment.
+MODEL_VERSION_PATTERN = (
+    r"^[0-9]+(\.[0-9]+)*((a|b|rc)[0-9]+)?(\.post[0-9]+)?(\.dev[0-9]+)?$"
+)
+MAX_MODEL_VERSION_CHARACTERS = 64
 #: An ``upstream`` file's name: ``upstream-<its SHA-256>.json``, as Microcosm
 #: names each producing run's file it copies (``save_graph_schema``). Intake
 #: doesn't check it; the Orrery graph handler requires it, so the service can
@@ -114,6 +130,11 @@ ROLE_RULES: dict[str, dict[str, RoleRule]] = {
     "releases-record": {
         "releases_record": RoleRule(1, 1, 4 * MEBIBYTE),
     },
+    # One published build measured under one newer model version; its format
+    # is telemetry_collector.drift_reports.
+    "drift-report": {
+        "drift_report": RoleRule(1, 1, 64 * MEBIBYTE),
+    },
 }
 
 
@@ -133,11 +154,48 @@ class HuggingFaceLocation(BaseModel):
     )
 
 
+class ModelVersion(BaseModel):
+    """One version of a country model package, such as policyengine-us 1.459.0."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    package: str = Field(
+        pattern=MODEL_PACKAGE_PATTERN, max_length=MAX_MODEL_PACKAGE_CHARACTERS
+    )
+    version: str = Field(
+        pattern=MODEL_VERSION_PATTERN, max_length=MAX_MODEL_VERSION_CHARACTERS
+    )
+
+
+class DriftModels(BaseModel):
+    """The two model versions a drift report compares.
+
+    ``build`` is the version the build was made with, ``measured`` the newer
+    version it is measured under: the same package, another version.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    build: ModelVersion
+    measured: ModelVersion
+
+    @model_validator(mode="after")
+    def compare_one_package_across_two_versions(self) -> DriftModels:
+        if self.build.package != self.measured.package:
+            raise ValueError("the build and measured models must be the same package")
+        if self.build.version == self.measured.version:
+            raise ValueError("the measured model version must differ from the build's")
+        return self
+
+
 class SubmissionProvenance(BaseModel):
     """The build that produced a submission's files.
 
-    Every field is required; ``release`` and ``huggingface`` may be null but
-    not left out, so the hashed form always holds all five keys.
+    The first five fields are required; ``release`` and ``huggingface`` may
+    be null but not left out, so the hashed form always holds those five
+    keys. ``models`` belongs to drift-report submissions only, and is left
+    out of the hashed and recorded form when absent (``to_document``), so
+    other kinds' submission IDs are as they were before it existed.
     """
 
     model_config = ConfigDict(extra="forbid")
@@ -147,6 +205,15 @@ class SubmissionProvenance(BaseModel):
     country_code: str = Field(pattern=r"^[A-Z]{2}$")
     release: str | None = Field(pattern=BUILD_IDENTIFIER_PATTERN)
     huggingface: HuggingFaceLocation | None
+    models: DriftModels | None = None
+
+    def to_document(self) -> dict[str, Any]:
+        """The provenance as the collector hashes, records and returns it:
+        the five keys, plus ``models`` when the request gave it."""
+
+        if "models" in self.model_fields_set:
+            return self.model_dump(mode="json")
+        return self.model_dump(mode="json", exclude={"models"})
 
 
 class SubmittedFile(BaseModel):
@@ -215,7 +282,35 @@ class SubmissionRequest(BaseModel):
             )
         if self.kind == "releases-record":
             self._enforce_releases_record_provenance()
+        if self.kind == DRIFT_REPORT_KIND:
+            self._enforce_drift_report_provenance()
+        elif "models" in self.provenance.model_fields_set:
+            raise ValueError(
+                "only drift-report submissions name provenance.models, even as null"
+            )
         return self
+
+    def _enforce_drift_report_provenance(self) -> None:
+        # The release repo and the commit that added the drift folder, the
+        # published build measured, and the two model versions compared.
+        provenance = self.provenance
+        if provenance.huggingface is None:
+            raise ValueError("drift-report submissions need Hugging Face provenance")
+        if provenance.release is None:
+            raise ValueError("drift-report submissions need a release")
+        if provenance.models is None:
+            raise ValueError("drift-report submissions need provenance.models")
+        measured = provenance.models.measured
+        drift_folder = (
+            f"drift/{provenance.release}/{provenance.build_id}/"
+            f"{measured.package}/{measured.version}"
+        )
+        if provenance.huggingface.folder != drift_folder:
+            raise ValueError(
+                "a drift-report submission's folder must be "
+                "drift/<release>/<build_id>/<package>/<version>, with the "
+                "measured model's package and version"
+            )
 
     def _enforce_releases_record_provenance(self) -> None:
         # The record's repo and commit, and the build the change made current.
@@ -279,7 +374,7 @@ def derive_submission_id(request: SubmissionRequest) -> str:
         "contract_version": request.contract_version,
         "kind": request.kind,
         "licensed_data": request.licensed_data,
-        "provenance": request.provenance.model_dump(mode="json"),
+        "provenance": request.provenance.to_document(),
         "files": request.sorted_files(),
     }
     return "sub-" + _sha256_hex(document)[:32]
