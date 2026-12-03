@@ -304,15 +304,18 @@ class SubmissionRequest(BaseModel):
             raise ValueError("drift-report submissions need a release")
         if provenance.models is None:
             raise ValueError("drift-report submissions need provenance.models")
+        # The folder the emitter's drift_folder gives: the measured model's
+        # package and version joined by "_" in one segment. Neither can hold
+        # "_", so the segment names one package and version.
         measured = provenance.models.measured
         drift_folder = (
             f"drift/{provenance.release}/{provenance.build_id}/"
-            f"{measured.package}/{measured.version}"
+            f"{measured.package}_{measured.version}"
         )
         if provenance.huggingface.folder != drift_folder:
             raise ValueError(
                 "a drift-report submission's folder must be "
-                "drift/<release>/<build_id>/<package>/<version>, with the "
+                "drift/<release>/<build_id>/<package>_<version>, with the "
                 "measured model's package and version"
             )
 

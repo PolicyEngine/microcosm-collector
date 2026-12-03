@@ -134,7 +134,7 @@ because of it.
 | `provenance.huggingface` | Where the same bytes live on Hugging Face: an object with exactly `repo`, `commit` and `folder`, or `null`. Required (not `null`) for `calibration-diagnostics`, `releases-record` and `drift-report`. For `orrery-inputs` it may be `null`, for a build that exists only on the build machine. |
 | `provenance.huggingface.repo` | The dataset repo, `owner/name`. Each of the two parts is 1–96 characters with the `build_id` character set, starting with a letter or digit. |
 | `provenance.huggingface.commit` | 40 lowercase hex characters: the full ID of the Hugging Face commit that added the folder, which is the commit that wrote these files there. Never a later commit, a branch or a tag, so the same folder always gives the same submission ID. For `releases-record`, the commit that wrote the submitted `releases.json`, so each change is its own submission. For `drift-report`, the commit that added the drift folder. |
-| `provenance.huggingface.folder` | 1–512 characters: one or more segments joined by `/`, each with the `build_id` syntax. There is no leading or trailing `/`, and no empty, `.` or `..` segment. Each file's Hugging Face path is `<folder>/<name>`, except for `releases-record`: there the folder must be `releases/<release>/<build_id>`, the folder of the build the change made current, and the file is the repo's root `releases.json`. For `drift-report` the folder must be `drift/<release>/<build_id>/<package>/<version>`, with the measured model's package and version (see "Drift reports"). |
+| `provenance.huggingface.folder` | 1–512 characters: one or more segments joined by `/`, each with the `build_id` syntax. There is no leading or trailing `/`, and no empty, `.` or `..` segment. Each file's Hugging Face path is `<folder>/<name>`, except for `releases-record`: there the folder must be `releases/<release>/<build_id>`, the folder of the build the change made current, and the file is the repo's root `releases.json`. For `drift-report` the folder must be `drift/<release>/<build_id>/<package>_<version>`, with the measured model's package and version joined by `_` in one segment (see "Drift reports"). |
 | `provenance.models` | `drift-report` only, and required there: an object with exactly `build`, the model version the build was made with, and `measured`, the newer version the report measures it under. The collector checks that the two versions differ, not which is newer. Any other kind that sends `models`, even as `null`, is refused. |
 | `provenance.models.build`, `provenance.models.measured` | Each an object with exactly `package` and `version`. Both name the same package, and their versions differ. |
 | `provenance.models.*.package` | The country model's distribution name in normalized form (PEP 503): 1–128 characters, runs of `a-z` and `0-9` joined by single hyphens (`[a-z0-9]+(-[a-z0-9]+)*`), such as `policyengine-us`. |
@@ -239,11 +239,12 @@ after it handles the submission, not the submitted file.
 
 A `drift-report` submission hands the collector one drift report: one
 published build measured under one newer version of its country model
-package. Microcosm's drift command writes the report, the emitter writes it
-to the build's release repo, and then submits it. Each report gives the
-headline totals and every calibration target computed with the build's
-weights under both versions, and lists the targets it leaves out, such as the
-11 US JCT tax-expenditure targets, with a reason for each.
+package. Microcosm's drift command is to write the report, the emitter's
+`write_drift_report` (microcosm-emitter 0.21.0 and later) writes it to the
+build's release repo, and the emitter is to submit it here. Each report
+gives the headline totals and every calibration target computed with the
+build's weights under both versions, and lists the targets it leaves out,
+such as the 11 US JCT tax-expenditure targets, with a reason for each.
 
 - **Provenance.** `build_id`, `release` and `country_code` name the published
   build measured, and `licensed_data` is that build's. `run_id` is the drift
@@ -253,12 +254,18 @@ weights under both versions, and lists the targets it leaves out, such as the
   the model version the build was made with, and `models.measured` the version
   the report measures it under. `huggingface.repo` is the build's release
   repo, `commit` the commit that added the drift folder, and `folder` is
-  `drift/<release>/<build_id>/<package>/<version>`, where `<package>` and
-  `<version>` are the measured model's, such as
-  `drift/microcosm-us-2024/<build_id>/policyengine-us/1.459.0`. Each of
-  those segments has the `build_id` syntax, so no identifier rule needs an
-  exception. The report's file in that folder is `drift_report.json`;
-  intake doesn't check the name.
+  `drift/<release>/<build_id>/<package>_<version>`, the folder the
+  emitter's `drift_folder` gives: the measured model's package and version
+  joined by `_` in one segment, such as
+  `drift/microcosm-us-2024/<build_id>/policyengine-us_1.459.0`. Neither a
+  normalized package name nor a normalized version holds `_`, so the segment
+  names one package and version. Like every folder segment it is at most 128
+  characters, as the emitter's identifier rule also requires, so a package
+  and version longer than that together can't be submitted. The report's
+  file in that folder is `drift_report.json`; intake doesn't check the name.
+  The emitter also writes `drift_manifest.json` there, naming the release,
+  build, package and version; a submission leaves it out (intake accepts no
+  other role), since the provenance names the same.
 - **One file.** Its role is `drift_report`, and it is at most 64 MiB.
   Intake checks the role, count and size and never reads the file.
 - **Submission IDs.** `provenance.models` is hashed with the rest of the
