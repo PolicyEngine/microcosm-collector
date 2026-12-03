@@ -111,6 +111,7 @@ def test_every_kind_has_a_handler_that_keeps_files_in_intake_storage() -> None:
         "calibration-diagnostics",
         "orrery-inputs",
         "releases-record",
+        "drift-report",
     }
     assert outcome is JobOutcome.FINISHED
     assert accepted.record().status == "succeeded"

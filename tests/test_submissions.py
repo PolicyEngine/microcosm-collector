@@ -263,6 +263,361 @@ def test_a_releases_record_submission_names_the_folder_of_its_build(
         SubmissionRequest.model_validate(submission)
 
 
+US_RELEASE = "microcosm-us-2024"
+US_BUILD = "us-cps-calibration-attempt-20261120T101500Z-3b3de63a"
+BUILD_MODEL_VERSION = "1.400.0"
+MEASURED_MODEL_VERSION = "1.459.0"
+DRIFT_REPORT_SHA256 = "9" * 64
+# The emitter's drift_folder: package and version joined by "_" in one segment.
+DRIFT_FOLDER = f"drift/{US_RELEASE}/{US_BUILD}/policyengine-us_{MEASURED_MODEL_VERSION}"
+
+
+def drift_report_submission(**changes: Any) -> dict[str, Any]:
+    """A drift report of ``US_BUILD`` under policyengine-us 1.459.0."""
+
+    submission: dict[str, Any] = {
+        "contract_version": 1,
+        "kind": "drift-report",
+        "licensed_data": False,
+        "provenance": {
+            "run_id": "us-drift-20261208T060000Z",
+            "build_id": US_BUILD,
+            "country_code": "US",
+            "release": US_RELEASE,
+            "huggingface": {
+                "repo": "policyengine/populace-us",
+                # The commit that added the drift folder.
+                "commit": "1111111111111111111111111111111111111111",
+                "folder": DRIFT_FOLDER,
+            },
+            "models": {
+                "build": {"package": "policyengine-us", "version": BUILD_MODEL_VERSION},
+                "measured": {
+                    "package": "policyengine-us",
+                    "version": MEASURED_MODEL_VERSION,
+                },
+            },
+        },
+        "files": [
+            {
+                "name": "drift_report.json",
+                "role": "drift_report",
+                "size": 4096,
+                "sha256": DRIFT_REPORT_SHA256,
+            }
+        ],
+    }
+    submission.update(changes)
+    return submission
+
+
+def test_accepts_a_drift_report_naming_its_build_and_both_model_versions() -> None:
+    assert "drift-report" in ROLE_RULES
+
+    request = SubmissionRequest.model_validate(drift_report_submission())
+
+    assert request.kind == "drift-report"
+    assert [file.role for file in request.files] == ["drift_report"]
+    models = request.provenance.models
+    assert models is not None
+    assert (models.build.package, models.build.version) == (
+        "policyengine-us",
+        BUILD_MODEL_VERSION,
+    )
+    assert (models.measured.package, models.measured.version) == (
+        "policyengine-us",
+        MEASURED_MODEL_VERSION,
+    )
+
+
+def test_a_drift_report_submission_holds_exactly_one_report() -> None:
+    submission = drift_report_submission()
+    submission["files"].append({**submission["files"][0], "name": "drift-copy.json"})
+
+    with pytest.raises(ValidationError, match="exactly 1 drift_report"):
+        SubmissionRequest.model_validate(submission)
+
+
+def test_a_drift_report_is_at_most_64_mib() -> None:
+    submission = drift_report_submission()
+    submission["files"][0]["size"] = 64 * 1024 * 1024
+
+    SubmissionRequest.model_validate(submission)
+
+    submission["files"][0]["size"] += 1
+    with pytest.raises(ValidationError, match="exceeds the drift_report limit"):
+        SubmissionRequest.model_validate(submission)
+
+
+@pytest.mark.parametrize(
+    ("field", "message"),
+    [
+        ("huggingface", "drift-report submissions need Hugging Face provenance"),
+        ("release", "drift-report submissions need a release"),
+        ("models", "drift-report submissions need provenance.models"),
+    ],
+)
+def test_a_drift_report_submission_names_its_repo_release_and_models(
+    field: str, message: str
+) -> None:
+    submission = drift_report_submission()
+    submission["provenance"][field] = None
+
+    with pytest.raises(ValidationError, match=message):
+        SubmissionRequest.model_validate(submission)
+
+
+def test_a_drift_report_submission_may_not_leave_out_its_models() -> None:
+    submission = drift_report_submission()
+    del submission["provenance"]["models"]
+
+    with pytest.raises(ValidationError, match="need provenance.models"):
+        SubmissionRequest.model_validate(submission)
+
+
+@pytest.mark.parametrize(
+    "submission",
+    [calibration_submission(), orrery_submission(), releases_record_submission()],
+    ids=["calibration-diagnostics", "orrery-inputs", "releases-record"],
+)
+@pytest.mark.parametrize(
+    "models",
+    [None, drift_report_submission()["provenance"]["models"]],
+    ids=["null", "object"],
+)
+def test_only_drift_report_submissions_name_models(
+    submission: dict[str, Any], models: Any
+) -> None:
+    submission = deepcopy(submission)
+    submission["provenance"]["models"] = models
+
+    with pytest.raises(
+        ValidationError, match="only drift-report submissions name provenance.models"
+    ):
+        SubmissionRequest.model_validate(submission)
+
+
+def test_a_drift_report_measures_the_build_s_own_model_package() -> None:
+    submission = drift_report_submission()
+    submission["provenance"]["models"]["build"]["package"] = "policyengine-uk"
+
+    with pytest.raises(ValidationError, match="must be the same package"):
+        SubmissionRequest.model_validate(submission)
+
+
+def test_a_drift_report_measures_another_model_version() -> None:
+    submission = drift_report_submission()
+    submission["provenance"]["models"]["build"]["version"] = MEASURED_MODEL_VERSION
+
+    with pytest.raises(ValidationError, match="must differ from the build's"):
+        SubmissionRequest.model_validate(submission)
+
+
+@pytest.mark.parametrize(
+    "folder",
+    [
+        f"releases/{US_RELEASE}/{US_BUILD}",
+        f"drift/{US_RELEASE}/{US_BUILD}/policyengine-us_{BUILD_MODEL_VERSION}",
+        f"drift/{US_RELEASE}/{US_BUILD}/policyengine-uk_{MEASURED_MODEL_VERSION}",
+        f"drift/microcosm-us-2025/{US_BUILD}/policyengine-us_{MEASURED_MODEL_VERSION}",
+        f"drift/{US_RELEASE}/us-cps-calibration-attempt-other/policyengine-us_"
+        f"{MEASURED_MODEL_VERSION}",
+        # Package and version as two folders, not the emitter's one.
+        f"drift/{US_RELEASE}/{US_BUILD}/policyengine-us/{MEASURED_MODEL_VERSION}",
+        f"drift/{US_RELEASE}/{US_BUILD}/policyengine-us-{MEASURED_MODEL_VERSION}",
+        f"drift/{US_RELEASE}/{US_BUILD}/policyengine-us",
+        f"drift/{US_RELEASE}/{US_BUILD}/{MEASURED_MODEL_VERSION}",
+        f"{DRIFT_FOLDER}/extra",
+        f"Drift/{US_RELEASE}/{US_BUILD}/policyengine-us_{MEASURED_MODEL_VERSION}",
+    ],
+)
+def test_a_drift_report_submission_names_its_drift_folder(folder: str) -> None:
+    submission = drift_report_submission()
+    submission["provenance"]["huggingface"]["folder"] = folder
+
+    with pytest.raises(
+        ValidationError,
+        match=r"folder must be drift/<release>/<build_id>/<package>_<version>",
+    ):
+        SubmissionRequest.model_validate(submission)
+
+
+def with_measured_model(package: str, version: str) -> dict[str, Any]:
+    """A drift report submission measured under ``package`` ``version``, in
+    the folder the emitter writes for them."""
+
+    submission = drift_report_submission()
+    submission["provenance"]["models"]["build"]["package"] = package
+    submission["provenance"]["models"]["measured"] = {
+        "package": package,
+        "version": version,
+    }
+    submission["provenance"]["huggingface"]["folder"] = (
+        f"drift/{US_RELEASE}/{US_BUILD}/{package}_{version}"
+    )
+    return submission
+
+
+# A 63-character normalized version: "1" then 31 ".0" groups.
+LONG_MODEL_VERSION = "1" + ".0" * 31
+
+
+def test_a_drift_folder_s_model_segment_may_be_128_characters() -> None:
+    package = "p" * (128 - len("_") - len(LONG_MODEL_VERSION))
+
+    request = SubmissionRequest.model_validate(
+        with_measured_model(package, LONG_MODEL_VERSION)
+    )
+
+    assert request.provenance.huggingface is not None
+    assert request.provenance.huggingface.folder.endswith(
+        f"/{package}_{LONG_MODEL_VERSION}"
+    )
+
+
+def test_a_drift_folder_s_model_segment_is_at_most_128_characters() -> None:
+    # Each folder segment, as the emitter's identifier rule, is at most 128
+    # characters, so a package and version this long can't name a folder.
+    package = "p" * (129 - len("_") - len(LONG_MODEL_VERSION))
+
+    with pytest.raises(ValidationError, match="String should match pattern"):
+        SubmissionRequest.model_validate(
+            with_measured_model(package, LONG_MODEL_VERSION)
+        )
+
+
+def test_a_drift_folder_never_holds_an_equals_sign() -> None:
+    submission = drift_report_submission()
+    submission["provenance"]["huggingface"]["folder"] = (
+        f"drift/{US_RELEASE}/{US_BUILD}/policyengine-us=={MEASURED_MODEL_VERSION}"
+    )
+
+    with pytest.raises(ValidationError, match="String should match pattern"):
+        SubmissionRequest.model_validate(submission)
+
+
+@pytest.mark.parametrize(
+    "package",
+    [
+        "PolicyEngine-US",
+        "policyengine_us",
+        "policyengine.us",
+        "-policyengine-us",
+        "policyengine-us-",
+        "policyengine--us",
+        "",
+        "a" * 129,
+    ],
+)
+def test_model_packages_are_normalized_distribution_names(package: str) -> None:
+    submission = drift_report_submission()
+    for side in ("build", "measured"):
+        submission["provenance"]["models"][side]["package"] = package
+
+    with pytest.raises(
+        ValidationError, match="String should (match pattern|have at most)"
+    ):
+        SubmissionRequest.model_validate(submission)
+
+
+@pytest.mark.parametrize(
+    "version",
+    [
+        "v1.459.0",
+        "1.459.0+local",
+        "1!1.459.0",
+        "1.459.0-rc1",
+        "1.459.0.RC1",
+        "1..459",
+        "1.459.",
+        "",
+        "1." + "0" * 64,
+        # Leading zeros: PEP 440 reads 1.459.00 as 1.459.0, so neither is
+        # normalized and one version could be spelled two ways.
+        "01.459.0",
+        "1.0459.0",
+        "1.459.00",
+        "1.459.0rc01",
+        "1.459.0.post01",
+        "1.459.0.dev01",
+    ],
+)
+def test_model_versions_are_normalized_public_versions(version: str) -> None:
+    submission = drift_report_submission()
+    submission["provenance"]["models"]["measured"]["version"] = version
+
+    with pytest.raises(
+        ValidationError, match="String should (match pattern|have at most)"
+    ):
+        SubmissionRequest.model_validate(submission)
+
+
+@pytest.mark.parametrize(
+    "version",
+    [
+        "2",
+        "0.1.0",
+        "1.459.0rc1",
+        "1.459.0a2",
+        "1.459.0b3",
+        "1.459.0.post1",
+        "2.0.dev4",
+        "10.460.100",
+    ],
+)
+def test_model_versions_may_be_pre_post_or_development_releases(version: str) -> None:
+    submission = drift_report_submission()
+    submission["provenance"]["models"]["measured"]["version"] = version
+    submission["provenance"]["huggingface"]["folder"] = (
+        f"drift/{US_RELEASE}/{US_BUILD}/policyengine-us_{version}"
+    )
+
+    request = SubmissionRequest.model_validate(submission)
+
+    assert request.provenance.models is not None
+    assert request.provenance.models.measured.version == version
+
+
+def test_refuses_unknown_fields_in_drift_models() -> None:
+    submission = drift_report_submission()
+    submission["provenance"]["models"]["measured"]["wheel"] = "x"
+
+    with pytest.raises(ValidationError):
+        SubmissionRequest.model_validate(submission)
+
+
+def test_a_drift_report_s_models_are_hashed_into_its_submission_id() -> None:
+    submission = drift_report_submission()
+    expected_document = {
+        "contract_version": 1,
+        "kind": "drift-report",
+        "licensed_data": False,
+        "provenance": submission["provenance"],
+        "files": submission["files"],
+    }
+
+    request = SubmissionRequest.model_validate(submission)
+
+    assert derive_submission_id(request) == (
+        "sub-" + hashlib.sha256(canonical_json(expected_document)).hexdigest()[:32]
+    )
+    assert request.provenance.to_document() == submission["provenance"]
+
+
+def test_other_kinds_record_exactly_their_five_provenance_keys() -> None:
+    for submission in (
+        calibration_submission(),
+        orrery_submission(),
+        releases_record_submission(),
+    ):
+        request = SubmissionRequest.model_validate(submission)
+
+        assert request.provenance.to_document() == submission["provenance"]
+        assert "models" not in request.provenance.to_document()
+        # Any caller that dumps the model gets the same five keys.
+        assert request.provenance.model_dump(mode="json") == submission["provenance"]
+
+
 def test_submission_id_ignores_file_order() -> None:
     submission = calibration_submission()
     reordered = deepcopy(submission)

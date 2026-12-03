@@ -6,7 +6,9 @@ worker framework; the emitter implements it in its submission module.
 A build hands files to the collector as one **submission**: a kind, the build's
 provenance, and an inventory of files. A `releases-record` submission hands it
 a release repo's `releases.json` after a change made a build current, with
-that build's provenance. The file bytes never pass through the
+that build's provenance. A `drift-report` submission hands it a drift report:
+one published build measured under one newer model version (see "Drift
+reports"). The file bytes never pass through the
 collector API. They go straight to a private intake bucket through signed
 upload URLs, because the API accepts request bodies of at most 1 MiB and runs
 with 512 MiB of memory and a 30 s request timeout. Work on the files runs later
@@ -122,17 +124,21 @@ because of it.
 | Field | Rule |
 |---|---|
 | `contract_version` | The integer `1`. |
-| `kind` | `calibration-diagnostics`, `orrery-inputs` or `releases-record`. |
+| `kind` | `calibration-diagnostics`, `orrery-inputs`, `releases-record` or `drift-report`. |
 | `licensed_data` | Required boolean: whether the build used licensed microdata. See "Disclosure". |
-| `provenance` | An object with exactly the five keys below. Every key is required: `release` and `huggingface` may be `null`, but are never left out. |
+| `provenance` | An object with the five keys below, plus `models` for `drift-report` and for no other kind. Each of the five is required: `release` and `huggingface` may be `null`, but are never left out. |
 | `provenance.run_id` | The telemetry run ID: 1–192 characters from `A-Z`, `a-z`, `0-9`, `.`, `_`, `:` and `-`, starting with a letter or digit (`[A-Za-z0-9][A-Za-z0-9._:-]{0,191}`), as for `POST /v1/runs`. The run does not have to be registered with the collector. |
 | `provenance.build_id` | The build: the attempt ID Microcosm assigns, the same from staging through release. 1–128 characters from `A-Z`, `a-z`, `0-9`, `.`, `_` and `-`, starting with a letter or digit (`[A-Za-z0-9][A-Za-z0-9._-]{0,127}`). This is the emitter interface's `safe_identifier` rule. |
 | `provenance.country_code` | Two upper-case letters, as in run registration. |
-| `provenance.release` | The release ID, with the `build_id` syntax. For a staged build, the candidate release it was staged for, or `null` when it names none; a staging calibration tree is labelled with it, or with the run ID. Required (not `null`) for `releases-record`: the release whose current build the change set. |
-| `provenance.huggingface` | Where the same bytes live on Hugging Face: an object with exactly `repo`, `commit` and `folder`, or `null`. Required (not `null`) for `calibration-diagnostics` and `releases-record`. For `orrery-inputs` it may be `null`, for a build that exists only on the build machine. |
+| `provenance.release` | The release ID, with the `build_id` syntax. For a staged build, the candidate release it was staged for, or `null` when it names none; a staging calibration tree is labelled with it, or with the run ID. Required (not `null`) for `releases-record`: the release whose current build the change set. Required for `drift-report`: the release of the published build measured. |
+| `provenance.huggingface` | Where the same bytes live on Hugging Face: an object with exactly `repo`, `commit` and `folder`, or `null`. Required (not `null`) for `calibration-diagnostics`, `releases-record` and `drift-report`. For `orrery-inputs` it may be `null`, for a build that exists only on the build machine. |
 | `provenance.huggingface.repo` | The dataset repo, `owner/name`. Each of the two parts is 1–96 characters with the `build_id` character set, starting with a letter or digit. |
-| `provenance.huggingface.commit` | 40 lowercase hex characters: the full ID of the Hugging Face commit that added the folder, which is the commit that wrote these files there. Never a later commit, a branch or a tag, so the same folder always gives the same submission ID. For `releases-record`, the commit that wrote the submitted `releases.json`, so each change is its own submission. |
-| `provenance.huggingface.folder` | 1–512 characters: one or more segments joined by `/`, each with the `build_id` syntax. There is no leading or trailing `/`, and no empty, `.` or `..` segment. Each file's Hugging Face path is `<folder>/<name>`, except for `releases-record`: there the folder must be `releases/<release>/<build_id>`, the folder of the build the change made current, and the file is the repo's root `releases.json`. |
+| `provenance.huggingface.commit` | 40 lowercase hex characters: the full ID of the Hugging Face commit that added the folder, which is the commit that wrote these files there. Never a later commit, a branch or a tag, so the same folder always gives the same submission ID. For `releases-record`, the commit that wrote the submitted `releases.json`, so each change is its own submission. For `drift-report`, the commit that added the drift folder. |
+| `provenance.huggingface.folder` | 1–512 characters: one or more segments joined by `/`, each with the `build_id` syntax. There is no leading or trailing `/`, and no empty, `.` or `..` segment. Each file's Hugging Face path is `<folder>/<name>`, except for `releases-record`: there the folder must be `releases/<release>/<build_id>`, the folder of the build the change made current, and the file is the repo's root `releases.json`. For `drift-report` the folder must be `drift/<release>/<build_id>/<package>_<version>`, with the measured model's package and version joined by `_` in one segment (see "Drift reports"). |
+| `provenance.models` | `drift-report` only, and required there: an object with exactly `build`, the model version the build was made with, and `measured`, the newer version the report measures it under. The collector checks that the two versions differ, not which is newer. Any other kind that sends `models`, even as `null`, is refused. |
+| `provenance.models.build`, `provenance.models.measured` | Each an object with exactly `package` and `version`. Both name the same package, and their versions differ. |
+| `provenance.models.*.package` | The country model's distribution name in normalized form (PEP 503): 1–128 characters, runs of `a-z` and `0-9` joined by single hyphens (`[a-z0-9]+(-[a-z0-9]+)*`), such as `policyengine-us`. |
+| `provenance.models.*.version` | A PEP 440 public version in normalized form, without an epoch or a local part: 1–64 characters of numbers joined by `.`, optionally followed by `a`, `b` or `rc` and a number, then `.post` and a number, then `.dev` and a number, where no number has a leading zero, such as `1.459.0`, `2.0.0rc1` or `1.2.3.post1`. Versions are compared as written, so `1.0` and `1.0.0`, which PEP 440 treats as one version, count as two: write each as the installed package reports it. |
 | `files[].name` | A flat file name: `[A-Za-z0-9][A-Za-z0-9._-]{0,191}`, unique within the submission. |
 | `files[].role` | One of the kind's roles below. |
 | `files[].size` | The file's length in bytes: an integer, at least 1, within the role's limit. The emitter's file entries (its Orrery `PublicationFile` and its bundle hand-over entries) call the same number `bytes`, and a client copies that value here unchanged. |
@@ -160,6 +166,7 @@ recorded something it ignored.
 | | `upstream` | 0 or more | 64 MiB | |
 | | `evidence` | 0 or more | 2 GiB | kept private, never published |
 | `releases-record` | `releases_record` | exactly 1 | 4 MiB | `releases-record` handler (the README's "Moving the latest when releases.json changes") |
+| `drift-report` | `drift_report` | exactly 1 | 64 MiB | none yet: kept in intake storage (see "Drift reports") |
 
 The calibration roles are the files the calibration-tree publisher reads for a
 build today, and `parent_build_manifest` and `reform_validation`, which are only
@@ -227,6 +234,104 @@ run that made the change (the collector doesn't read it). Its `commit` makes
 each change its own submission, so a later change back to the same build is
 processed again. The collector stores the `releases.json` at the repo's head
 after it handles the submission, not the submitted file.
+
+### Drift reports
+
+A `drift-report` submission hands the collector one drift report: one
+published build measured under one newer version of its country model
+package. Microcosm's drift command is to write the report, the emitter's
+`write_drift_report` (microcosm-emitter 0.21.0 and later) writes it to the
+build's release repo, and the emitter is to submit it here. Each report
+gives the headline totals and every calibration target computed with the
+build's weights under both versions, and lists the targets it leaves out,
+such as the 11 US JCT tax-expenditure targets, with a reason for each.
+
+- **Provenance.** `build_id`, `release` and `country_code` name the published
+  build measured, and `licensed_data` is that build's. `run_id` is the drift
+  command's own run. As with any submission that has licensed data, the
+  Orrery read service counts its `run_id` and `build_id` when it decides
+  which Orrery graph files are private (see "Disclosure"). `models.build` is
+  the model version the build was made with, and `models.measured` the version
+  the report measures it under. `huggingface.repo` is the build's release
+  repo, `commit` the commit that added the drift folder, and `folder` is
+  `drift/<release>/<build_id>/<package>_<version>`, the folder the
+  emitter's `drift_folder` gives: the measured model's package and version
+  joined by `_` in one segment, such as
+  `drift/microcosm-us-2024/<build_id>/policyengine-us_1.459.0`. Neither a
+  normalized package name nor a normalized version holds `_`, so the segment
+  names one package and version. Like every folder segment it is at most 128
+  characters, as the emitter's identifier rule also requires, so a package
+  and version longer than that together can't be submitted. The report's
+  file in that folder is `drift_report.json`; intake doesn't check the name.
+  The emitter also writes `drift_manifest.json` there, naming the release,
+  build, package and version; a submission leaves it out (intake accepts no
+  other role), since the provenance names the same.
+- **One file.** Its role is `drift_report`, and it is at most 64 MiB.
+  Intake checks the role, count and size and never reads the file.
+- **Submission IDs.** `provenance.models` is hashed with the rest of the
+  provenance, so the same build measured under another version is another
+  submission. So is a report written to the same folder again in a later
+  commit, since `huggingface.commit` differs.
+- **Handling.** No handler is registered for the kind yet, so the worker
+  checks the report's bytes and keeps it in intake storage, with the result
+  `{"processed_by": "intake-only", "verified_files": 1}`. Once a drift
+  handler exists, an operator processes the stored reports with
+  `python -m telemetry_collector.operations reprocess --kind drift-report
+  --intake-only` (see "Reprocessing").
+
+#### The drift report file
+
+The report is one UTF-8 JSON object. `telemetry_collector.drift_reports`
+defines it and parses it (`parse_drift_report`), and
+[`contracts/drift-report/drift-report.schema.json`](../contracts/drift-report/drift-report.schema.json)
+is its JSON Schema (draft 2020-12), written from that code by
+`tools/update-drift-report-schema.py`.
+[`contracts/drift-report/example.json`](../contracts/drift-report/example.json)
+is an example. Unknown fields are refused at every level.
+
+| Field | Rule |
+|---|---|
+| `schema_version` | The integer `1`. |
+| `country_code`, `release`, `build_id` | The build measured, with the syntax of the provenance fields of the same names. |
+| `models` | `build` and `measured`, as in `provenance.models`. |
+| `year` | The year the totals and targets are computed for, an integer from 1900 to 2200. |
+| `computed_at` | When the drift command computed the report: UTC, `YYYY-MM-DDTHH:MM:SSZ`, optionally with 1–6 fractional digits of a second before the `Z`. |
+| `headline_totals` | At least one `{name, build_model_value, measured_model_value}`. `name` is 1–128 characters from `a-z`, `0-9` and `_`, starting with a letter, such as `household_net_income`; each name appears once. |
+| `targets` | At least one `{name, target_value, build_model_value, measured_model_value}`: a calibration target's name as the build's calibration diagnostics give it (1–1024 characters), its target value, and the build's estimate of it under each model version. |
+| `not_measured` | Zero or more `{name, reason}`: a calibration target the report leaves out, named as in `targets` (1–1024 characters), and why (1–500 characters). |
+
+Target names and reasons hold no control characters (U+0000 to U+001F and
+U+007F to U+009F) and no line or paragraph separator (U+2028 and U+2029), so
+no line breaks or tabs either.
+
+Every value is a finite JSON number, an integer or not, never a string,
+`true`, `false` or `null`. A target the report cannot compute under one of
+the versions goes in `not_measured` with a reason. The parser also refuses
+what the JSON Schema cannot express:
+
+- a target named more than once across `targets` and `not_measured`, or a
+  headline total named more than once;
+- two model packages, or the same model version twice;
+- a `computed_at` that is not a real time, such as month 13;
+- a number too large for a double (such as `1e400`), `NaN` or `Infinity`;
+- a key repeated within an object, a byte order mark, or bytes that are not
+  UTF-8;
+- an escaped unpaired surrogate in a string, such as `"\ud800"`, which is
+  not a Unicode character;
+- a file over 64 MiB;
+- a `schema_version` or `year` written with a fraction, such as `1.0`.
+
+Every pattern in the JSON Schema ends in `$`. JSON Schema reads patterns as
+ECMA-262 regular expressions, where `$` matches only at the end of the
+string, as it does in the parser. Validators that use Python's `re` module
+instead, such as the `jsonschema` package, let `$` also match before a final
+line feed, so they accept a string field ending in one, such as a `release`
+of `"microcosm-us-2024\n"`; the parser refuses it.
+
+A report's `country_code`, `release`, `build_id` and `models` must equal
+those of its submission's provenance. `parse_drift_report` reads only the
+file and doesn't compare them; that is for the drift handler, once one is
+registered.
 
 ### The roles the emitter sends
 
@@ -342,7 +447,7 @@ means UTF-8, keys sorted, no whitespace, non-ASCII characters escaped.
 | Identifier | Derivation |
 |---|---|
 | `files_sha256` | SHA-256 of the canonical JSON of `files`, sorted by `name`, each with exactly `name`, `role`, `size`, `sha256` |
-| `submission_id` | `sub-` + the first 32 hex characters of the SHA-256 of the canonical JSON of `{contract_version, kind, licensed_data, provenance, files}` (files sorted by name). The hashed `provenance` always holds all five keys, with `null` written as JSON `null`; `huggingface`, when present, holds exactly its three keys. |
+| `submission_id` | `sub-` + the first 32 hex characters of the SHA-256 of the canonical JSON of `{contract_version, kind, licensed_data, provenance, files}` (files sorted by name). The hashed `provenance` always holds all five keys, with `null` written as JSON `null`; `huggingface`, when present, holds exactly its three keys. A `drift-report` submission's also holds `models`; every other kind's holds no `models` key, so its submission IDs are those it had before the `drift-report` kind existed. |
 | `job_id` | `job-` + the first 32 hex characters of the SHA-256 of the canonical JSON of `{submission_id, job_type, processing_round}`. `job_type` is the kind. `processing_round` is `1` for the job completion records, and one more for each reprocessing (see "Reprocessing"). |
 | Cloud Task name | `<job_id>-<dispatch number>`, counting dispatches from 1 within the job |
 | Object name | `submissions/<submission_id>/<name>` in the intake bucket |
@@ -545,6 +650,11 @@ latest processing round.
 - **Calibration data may be public, licensed or not.** Calibration trees built
   from a `calibration-diagnostics` submission may be published publicly,
   including when `licensed_data` is `true`.
+- **Drift reports may be public, licensed or not.** Documents made from a
+  `drift-report` submission may be published publicly, including when
+  `licensed_data` is `true`: like a calibration tree, a drift report holds
+  weighted totals and per-target values, not records. A UK report's copy on
+  Hugging Face is private only because its whole repo is.
 - **Native evidence is never published,** whatever `licensed_data` says. A
   published graph file doesn't link to it: each evidence reference keeps its
   label and SHA-256 but loses its link, whatever the link's scheme (see
@@ -570,8 +680,9 @@ cannot store them. Where the worker job has its calibration tree Blob token,
 country's latest tree (the README's "Moving the latest when releases.json
 changes"), and where it has its private Orrery
 bucket, `orrery-inputs` submissions publish Orrery graph files (see "Orrery
-graph files"). Until a kind has a handler, its
-submissions only have their bytes checked and are kept in intake storage,
+graph files"). No handler is registered for `drift-report` yet. Until a kind
+has a handler, its submissions only have their bytes checked and are kept in
+intake storage,
 with the result `{"processed_by": "intake-only", "verified_files": <count>}`;
 an operator reprocesses them once a handler exists. The calibration tree
 handler also keeps a submission in intake storage, with a `reason`, when its

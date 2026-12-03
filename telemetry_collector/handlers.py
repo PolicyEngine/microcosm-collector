@@ -9,6 +9,9 @@ where the worker job has the setting it needs:
   needs ``COLLECTOR_HF_READ_TOKEN``;
 - ``orrery_graphs``: ``orrery-inputs``, where ``COLLECTOR_ORRERY_BUCKET`` is
   set.
+
+No module registers a handler for ``drift-report`` yet, so its submissions
+keep the default.
 """
 
 from __future__ import annotations

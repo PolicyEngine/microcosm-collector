@@ -467,7 +467,8 @@ submissions build calibration trees ("Building trees from submissions") and
 latest when releases.json changes"), and where it has its private Orrery
 bucket, `orrery-inputs` submissions publish Orrery graph files ("Publishing
 Orrery graph files"). Otherwise a kind's submissions are only checked and
-kept in intake storage.
+kept in intake storage, as `drift-report` submissions always are until a
+handler is registered for them (the contract's "Drift reports").
 
 Intake is off unless `COLLECTOR_INTAKE_ENABLED` is exactly `1`. While it is
 off, the collector reads no other intake setting, and the token exchange for

@@ -1,0 +1,208 @@
+{
+  "$defs": {
+    "DriftModels": {
+      "additionalProperties": false,
+      "description": "The two model versions a drift report compares.\n\n``build`` is the version the build was made with, ``measured`` the newer\nversion it is measured under: the same package, another version.",
+      "properties": {
+        "build": {
+          "$ref": "#/$defs/ModelVersion"
+        },
+        "measured": {
+          "$ref": "#/$defs/ModelVersion"
+        }
+      },
+      "required": [
+        "build",
+        "measured"
+      ],
+      "title": "DriftModels",
+      "type": "object"
+    },
+    "HeadlineTotal": {
+      "additionalProperties": false,
+      "description": "One headline total, such as household net income, under both versions.",
+      "properties": {
+        "name": {
+          "pattern": "^[a-z][a-z0-9_]{0,127}$",
+          "title": "Name",
+          "type": "string"
+        },
+        "build_model_value": {
+          "title": "Build Model Value",
+          "type": "number"
+        },
+        "measured_model_value": {
+          "title": "Measured Model Value",
+          "type": "number"
+        }
+      },
+      "required": [
+        "name",
+        "build_model_value",
+        "measured_model_value"
+      ],
+      "title": "HeadlineTotal",
+      "type": "object"
+    },
+    "MeasuredTarget": {
+      "additionalProperties": false,
+      "description": "One calibration target: its value, and the build's estimate of it\nunder each model version.",
+      "properties": {
+        "name": {
+          "maxLength": 1024,
+          "minLength": 1,
+          "pattern": "^[^\\x00-\\x1F\\x7F-\\x9F\\u2028\\u2029]+$",
+          "title": "Name",
+          "type": "string"
+        },
+        "target_value": {
+          "title": "Target Value",
+          "type": "number"
+        },
+        "build_model_value": {
+          "title": "Build Model Value",
+          "type": "number"
+        },
+        "measured_model_value": {
+          "title": "Measured Model Value",
+          "type": "number"
+        }
+      },
+      "required": [
+        "name",
+        "target_value",
+        "build_model_value",
+        "measured_model_value"
+      ],
+      "title": "MeasuredTarget",
+      "type": "object"
+    },
+    "ModelVersion": {
+      "additionalProperties": false,
+      "description": "One version of a country model package, such as policyengine-us 1.459.0.",
+      "properties": {
+        "package": {
+          "maxLength": 128,
+          "pattern": "^[a-z0-9]+(-[a-z0-9]+)*$",
+          "title": "Package",
+          "type": "string"
+        },
+        "version": {
+          "maxLength": 64,
+          "pattern": "^(0|[1-9][0-9]*)(\\.(0|[1-9][0-9]*))*((a|b|rc)(0|[1-9][0-9]*))?(\\.post(0|[1-9][0-9]*))?(\\.dev(0|[1-9][0-9]*))?$",
+          "title": "Version",
+          "type": "string"
+        }
+      },
+      "required": [
+        "package",
+        "version"
+      ],
+      "title": "ModelVersion",
+      "type": "object"
+    },
+    "NotMeasuredTarget": {
+      "additionalProperties": false,
+      "description": "A calibration target the report leaves out, and why.",
+      "properties": {
+        "name": {
+          "maxLength": 1024,
+          "minLength": 1,
+          "pattern": "^[^\\x00-\\x1F\\x7F-\\x9F\\u2028\\u2029]+$",
+          "title": "Name",
+          "type": "string"
+        },
+        "reason": {
+          "maxLength": 500,
+          "minLength": 1,
+          "pattern": "^[^\\x00-\\x1F\\x7F-\\x9F\\u2028\\u2029]+$",
+          "title": "Reason",
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "reason"
+      ],
+      "title": "NotMeasuredTarget",
+      "type": "object"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "A drift report, format version 1.",
+  "properties": {
+    "schema_version": {
+      "maximum": 1,
+      "minimum": 1,
+      "title": "Schema Version",
+      "type": "integer"
+    },
+    "country_code": {
+      "pattern": "^[A-Z]{2}$",
+      "title": "Country Code",
+      "type": "string"
+    },
+    "release": {
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$",
+      "title": "Release",
+      "type": "string"
+    },
+    "build_id": {
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$",
+      "title": "Build Id",
+      "type": "string"
+    },
+    "models": {
+      "$ref": "#/$defs/DriftModels"
+    },
+    "year": {
+      "maximum": 2200,
+      "minimum": 1900,
+      "title": "Year",
+      "type": "integer"
+    },
+    "computed_at": {
+      "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]{1,6})?Z$",
+      "title": "Computed At",
+      "type": "string"
+    },
+    "headline_totals": {
+      "items": {
+        "$ref": "#/$defs/HeadlineTotal"
+      },
+      "minItems": 1,
+      "title": "Headline Totals",
+      "type": "array"
+    },
+    "targets": {
+      "items": {
+        "$ref": "#/$defs/MeasuredTarget"
+      },
+      "minItems": 1,
+      "title": "Targets",
+      "type": "array"
+    },
+    "not_measured": {
+      "items": {
+        "$ref": "#/$defs/NotMeasuredTarget"
+      },
+      "title": "Not Measured",
+      "type": "array"
+    }
+  },
+  "required": [
+    "schema_version",
+    "country_code",
+    "release",
+    "build_id",
+    "models",
+    "year",
+    "computed_at",
+    "headline_totals",
+    "targets",
+    "not_measured"
+  ],
+  "title": "Microcosm drift report",
+  "type": "object"
+}

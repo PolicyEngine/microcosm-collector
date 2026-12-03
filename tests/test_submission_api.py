@@ -17,6 +17,7 @@ from telemetry_collector.submissions import (
     intake_object_name,
     receipt_digest,
 )
+from telemetry_collector.worker import JobOutcome, run_job
 from tests.fakes import (
     FakeIntakeObjectStore,
     FakeSubmissionStore,
@@ -24,7 +25,7 @@ from tests.fakes import (
     FakeWorkerQueue,
 )
 from tests.test_session_scopes import intake_settings
-from tests.test_submissions import calibration_submission
+from tests.test_submissions import calibration_submission, drift_report_submission
 
 DIAGNOSTICS_BYTES = b'{"schema_version": 8}'
 MANIFEST_BYTES = b'{"build": "uk-frs-calibration-attempt-1"}'
@@ -548,3 +549,52 @@ def test_timestamps_are_reported_in_utc_with_an_explicit_offset() -> None:
 
     assert status_document(record)["created_at"] == "2026-10-20T09:00:00+00:00"
     assert receipt_document(record)["created_at"] == "2026-10-20T09:00:00+00:00"
+
+
+DRIFT_REPORT_BYTES = b'{"schema_version": 1}'
+
+
+def drift_report_with_real_digest() -> dict[str, Any]:
+    submission = drift_report_submission()
+    submission["files"][0]["size"] = len(DRIFT_REPORT_BYTES)
+    submission["files"][0]["sha256"] = hashlib.sha256(DRIFT_REPORT_BYTES).hexdigest()
+    return submission
+
+
+def test_a_drift_report_is_accepted_and_kept_in_intake_storage(
+    harness: IntakeHarness,
+) -> None:
+    # Until a drift handler is registered (tracker 7d · 2), the worker checks
+    # the report's bytes and keeps it in intake storage for reprocessing.
+    submission = drift_report_with_real_digest()
+    submission_id = derive_submission_id(SubmissionRequest.model_validate(submission))
+
+    created = harness.call("POST", "/v1/submissions", json=submission)
+    harness.objects.upload(
+        intake_object_name(submission_id, "drift_report.json"),
+        DRIFT_REPORT_BYTES,
+        sha256=submission["files"][0]["sha256"],
+    )
+    completed = harness.call("POST", f"/v1/submissions/{submission_id}/complete")
+    record = harness.submissions.get_submission(submission_id)
+    assert record is not None and record.job_id is not None
+    outcome = run_job(
+        record.job_id,
+        submissions=harness.submissions,
+        objects=harness.objects,
+        holder="worker",
+    )
+    receipt = harness.call("GET", f"/v1/submissions/{submission_id}/receipt").json()
+
+    assert created.status_code == 201
+    assert created.json()["kind"] == "drift-report"
+    assert [upload["name"] for upload in created.json()["uploads"]] == [
+        "drift_report.json"
+    ]
+    assert completed.status_code == 202
+    assert outcome is JobOutcome.FINISHED
+    assert receipt["status"] == "succeeded"
+    assert receipt["kind"] == "drift-report"
+    assert receipt["licensed_data"] is False
+    assert receipt["provenance"] == submission["provenance"]
+    assert receipt["result"] == {"processed_by": "intake-only", "verified_files": 1}

@@ -2,11 +2,15 @@
 
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, get_args
 
 import pytest
 
-from telemetry_collector.disclosure import NeverPublishedError, output_visibility
+from telemetry_collector.disclosure import (
+    NeverPublishedError,
+    OutputKind,
+    output_visibility,
+)
 from telemetry_collector.worker import JobContext
 from tests.test_worker import accepted_submission
 
@@ -18,6 +22,17 @@ def test_calibration_trees_may_be_public_whether_or_not_licensed(
     assert (
         output_visibility("calibration_tree", licensed_data=licensed_data) == "public"
     )
+
+
+@pytest.mark.parametrize("licensed_data", [True, False])
+def test_drift_reports_may_be_public_whether_or_not_licensed(
+    licensed_data: bool,
+) -> None:
+    # A drift report holds weighted totals and per-target values, as a
+    # calibration tree does; the UK's copy on Hugging Face stays private only
+    # because its whole repo is.
+    assert "drift_report" in get_args(OutputKind)
+    assert output_visibility("drift_report", licensed_data=licensed_data) == "public"
 
 
 def test_orrery_artifacts_of_licensed_builds_stay_private() -> None:
