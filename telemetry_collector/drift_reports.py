@@ -49,6 +49,8 @@ UTC_TIMESTAMP_PATTERN = (
     r"^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\.[0-9]{1,6})?Z$"
 )
 HEADLINE_NAME_PATTERN = r"^[a-z][a-z0-9_]{0,127}$"
+#: Names and reasons hold no control characters (U+0000 to U+001F, U+007F).
+TEXT_PATTERN = r"^[^\x00-\x1F\x7F]+$"
 MAX_TARGET_NAME_CHARACTERS = 1024
 MAX_REASON_CHARACTERS = 500
 
@@ -77,7 +79,9 @@ class MeasuredTarget(_Strict):
     """One calibration target: its value, and the build's estimate of it
     under each model version."""
 
-    name: str = Field(min_length=1, max_length=MAX_TARGET_NAME_CHARACTERS)
+    name: str = Field(
+        min_length=1, max_length=MAX_TARGET_NAME_CHARACTERS, pattern=TEXT_PATTERN
+    )
     target_value: Value
     build_model_value: Value
     measured_model_value: Value
@@ -86,8 +90,12 @@ class MeasuredTarget(_Strict):
 class NotMeasuredTarget(_Strict):
     """A calibration target the report leaves out, and why."""
 
-    name: str = Field(min_length=1, max_length=MAX_TARGET_NAME_CHARACTERS)
-    reason: str = Field(min_length=1, max_length=MAX_REASON_CHARACTERS)
+    name: str = Field(
+        min_length=1, max_length=MAX_TARGET_NAME_CHARACTERS, pattern=TEXT_PATTERN
+    )
+    reason: str = Field(
+        min_length=1, max_length=MAX_REASON_CHARACTERS, pattern=TEXT_PATTERN
+    )
 
 
 class DriftReport(_Strict):

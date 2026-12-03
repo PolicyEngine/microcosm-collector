@@ -1546,7 +1546,10 @@ def test_the_registry_holds_both_handlers_where_both_settings_are_set(
     )
 
     assert set(handlers) == set(DEFAULT_HANDLERS)
-    for kind in DEFAULT_HANDLERS:
+    # No module registers a drift-report handler yet (tracker 7d · 2), so
+    # drift reports keep the default even with every setting given.
+    assert handlers["drift-report"] is DEFAULT_HANDLERS["drift-report"]
+    for kind in set(DEFAULT_HANDLERS) - {"drift-report"}:
         assert handlers[kind] is not DEFAULT_HANDLERS[kind], kind
 
 

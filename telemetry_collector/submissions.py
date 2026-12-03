@@ -11,7 +11,7 @@ import re
 from collections import Counter
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
-from typing import Any, Literal, get_args
+from typing import Any, Final, Literal, get_args
 
 from pydantic import (
     BaseModel,
@@ -47,7 +47,7 @@ SubmissionKind = Literal[
     "calibration-diagnostics", "orrery-inputs", "releases-record", "drift-report"
 ]
 #: The kind whose provenance names two model versions (``provenance.models``).
-DRIFT_REPORT_KIND = "drift-report"
+DRIFT_REPORT_KIND: Final[SubmissionKind] = "drift-report"
 SubmissionStatus = Literal[
     "awaiting_upload", "queued", "processing", "succeeded", "rejected", "failed"
 ]
@@ -76,10 +76,14 @@ MAX_HUGGINGFACE_FOLDER_CHARACTERS = 512
 MODEL_PACKAGE_PATTERN = r"^[a-z0-9]+(-[a-z0-9]+)*$"
 MAX_MODEL_PACKAGE_CHARACTERS = 128
 #: A model version: a PEP 440 public version in normalized form, with no
-#: epoch and no local part, such as ``1.459.0``, ``2.0.0rc1`` or
-#: ``1.2.3.post1``. Each is also a Hugging Face folder segment.
+#: epoch, no local part and no leading zeros, such as ``1.459.0``,
+#: ``2.0.0rc1`` or ``1.2.3.post1``. Each is also a Hugging Face folder
+#: segment. Versions are compared as written, so ``1.0`` and ``1.0.0``, which
+#: PEP 440 treats as one version, count as two.
+_VERSION_NUMBER = r"(0|[1-9][0-9]*)"
 MODEL_VERSION_PATTERN = (
-    r"^[0-9]+(\.[0-9]+)*((a|b|rc)[0-9]+)?(\.post[0-9]+)?(\.dev[0-9]+)?$"
+    rf"^{_VERSION_NUMBER}(\.{_VERSION_NUMBER})*((a|b|rc){_VERSION_NUMBER})?"
+    rf"(\.post{_VERSION_NUMBER})?(\.dev{_VERSION_NUMBER})?$"
 )
 MAX_MODEL_VERSION_CHARACTERS = 64
 #: An ``upstream`` file's name: ``upstream-<its SHA-256>.json``, as Microcosm

@@ -135,10 +135,10 @@ because of it.
 | `provenance.huggingface.repo` | The dataset repo, `owner/name`. Each of the two parts is 1–96 characters with the `build_id` character set, starting with a letter or digit. |
 | `provenance.huggingface.commit` | 40 lowercase hex characters: the full ID of the Hugging Face commit that added the folder, which is the commit that wrote these files there. Never a later commit, a branch or a tag, so the same folder always gives the same submission ID. For `releases-record`, the commit that wrote the submitted `releases.json`, so each change is its own submission. For `drift-report`, the commit that added the drift folder. |
 | `provenance.huggingface.folder` | 1–512 characters: one or more segments joined by `/`, each with the `build_id` syntax. There is no leading or trailing `/`, and no empty, `.` or `..` segment. Each file's Hugging Face path is `<folder>/<name>`, except for `releases-record`: there the folder must be `releases/<release>/<build_id>`, the folder of the build the change made current, and the file is the repo's root `releases.json`. For `drift-report` the folder must be `drift/<release>/<build_id>/<package>/<version>`, with the measured model's package and version (see "Drift reports"). |
-| `provenance.models` | `drift-report` only, and required there: an object with exactly `build`, the model version the build was made with, and `measured`, the newer version the report measures it under. Any other kind that sends `models`, even as `null`, is refused. |
+| `provenance.models` | `drift-report` only, and required there: an object with exactly `build`, the model version the build was made with, and `measured`, the newer version the report measures it under. The collector checks that the two versions differ, not which is newer. Any other kind that sends `models`, even as `null`, is refused. |
 | `provenance.models.build`, `provenance.models.measured` | Each an object with exactly `package` and `version`. Both name the same package, and their versions differ. |
 | `provenance.models.*.package` | The country model's distribution name in normalized form (PEP 503): 1–128 characters, runs of `a-z` and `0-9` joined by single hyphens (`[a-z0-9]+(-[a-z0-9]+)*`), such as `policyengine-us`. |
-| `provenance.models.*.version` | A PEP 440 public version in normalized form, without an epoch or a local part: 1–64 characters matching `[0-9]+(\.[0-9]+)*((a\|b\|rc)[0-9]+)?(\.post[0-9]+)?(\.dev[0-9]+)?`, such as `1.459.0`, `2.0.0rc1` or `1.2.3.post1`. The version as the model package reports it, so one version always has one spelling. |
+| `provenance.models.*.version` | A PEP 440 public version in normalized form, without an epoch or a local part: 1–64 characters of numbers joined by `.`, optionally followed by `a`, `b` or `rc` and a number, then `.post` and a number, then `.dev` and a number, where no number has a leading zero, such as `1.459.0`, `2.0.0rc1` or `1.2.3.post1`. Versions are compared as written, so `1.0` and `1.0.0`, which PEP 440 treats as one version, count as two: write each as the installed package reports it. |
 | `files[].name` | A flat file name: `[A-Za-z0-9][A-Za-z0-9._-]{0,191}`, unique within the submission. |
 | `files[].role` | One of the kind's roles below. |
 | `files[].size` | The file's length in bytes: an integer, at least 1, within the role's limit. The emitter's file entries (its Orrery `PublicationFile` and its bundle hand-over entries) call the same number `bytes`, and a client copies that value here unchanged. |
@@ -247,8 +247,10 @@ weights under both versions, and lists the targets it leaves out, such as the
 
 - **Provenance.** `build_id`, `release` and `country_code` name the published
   build measured, and `licensed_data` is that build's. `run_id` is the drift
-  command's own run; the collector doesn't read it. `models.build` is the
-  model version the build was made with, and `models.measured` the version
+  command's own run. As with any submission that has licensed data, the
+  Orrery read service counts its `run_id` and `build_id` when it decides
+  which Orrery graph files are private (see "Disclosure"). `models.build` is
+  the model version the build was made with, and `models.measured` the version
   the report measures it under. `huggingface.repo` is the build's release
   repo, `commit` the commit that added the drift folder, and `folder` is
   `drift/<release>/<build_id>/<package>/<version>`, where `<package>` and
@@ -291,6 +293,9 @@ is an example. Unknown fields are refused at every level.
 | `targets` | At least one `{name, target_value, build_model_value, measured_model_value}`: a calibration target's name as the build's calibration diagnostics give it (1–1024 characters), its target value, and the build's estimate of it under each model version. |
 | `not_measured` | Zero or more `{name, reason}`: a calibration target the report leaves out, and why (1–500 characters). |
 
+Target names and reasons hold no control characters (U+0000 to U+001F and
+U+007F), so no line breaks or tabs either.
+
 Every value is a finite JSON number, an integer or not, never a string,
 `true`, `false` or `null`. A target the report cannot compute under one of
 the versions goes in `not_measured` with a reason. The parser also refuses
@@ -303,11 +308,15 @@ what the JSON Schema cannot express:
 - a number too large for a double (such as `1e400`), `NaN` or `Infinity`;
 - a key repeated within an object, a byte order mark, or bytes that are not
   UTF-8;
+- an escaped unpaired surrogate in a string, such as `"\ud800"`, which is
+  not a Unicode character;
 - a file over 64 MiB;
 - a `schema_version` or `year` written with a fraction, such as `1.0`.
 
-A report's `country_code`, `release`, `build_id` and `models` are those of
-its submission's provenance.
+A report's `country_code`, `release`, `build_id` and `models` must equal
+those of its submission's provenance. `parse_drift_report` reads only the
+file and doesn't compare them; that is for the drift handler, once one is
+registered.
 
 ### The roles the emitter sends
 
