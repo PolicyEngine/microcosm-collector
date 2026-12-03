@@ -116,9 +116,12 @@ class RecordingRunner:
 def handler_with(runner: RecordingRunner) -> Any:
     @contextmanager
     def recorded_lock() -> Iterator[None]:
+        # As the transaction lock is released when an error leaves it.
         runner.events.append("lock taken")
-        yield
-        runner.events.append("lock released")
+        try:
+            yield
+        finally:
+            runner.events.append("lock released")
 
     return drift().calibration_drift_handler(
         blob_token=BLOB_TOKEN,

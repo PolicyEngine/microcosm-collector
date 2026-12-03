@@ -166,7 +166,7 @@ recorded something it ignored.
 | | `upstream` | 0 or more | 64 MiB | |
 | | `evidence` | 0 or more | 2 GiB | kept private, never published |
 | `releases-record` | `releases_record` | exactly 1 | 4 MiB | `releases-record` handler (the README's "Moving the latest when releases.json changes") |
-| `drift-report` | `drift_report` | exactly 1 | 64 MiB | none yet: kept in intake storage (see "Drift reports") |
+| `drift-report` | `drift_report` | exactly 1 | 64 MiB | drift handler (see "Drift reports"; the README's "Storing drift reports") |
 
 The calibration roles are the files the calibration-tree publisher reads for a
 build today, and `parent_build_manifest` and `reform_validation`, which are only
@@ -272,12 +272,26 @@ such as the 11 US JCT tax-expenditure targets, with a reason for each.
   provenance, so the same build measured under another version is another
   submission. So is a report written to the same folder again in a later
   commit, since `huggingface.commit` differs.
-- **Handling.** No handler is registered for the kind yet, so the worker
-  checks the report's bytes and keeps it in intake storage, with the result
-  `{"processed_by": "intake-only", "verified_files": 1}`. Once a drift
-  handler exists, an operator processes the stored reports with
-  `python -m telemetry_collector.operations reprocess --kind drift-report
-  --intake-only` (see "Reprocessing").
+- **Handling.** Where the worker job has its calibration tree Blob token,
+  the drift handler (`telemetry_collector.calibration_drift`) checks the
+  report and writes it to the calibration tree store: the submitted bytes as
+  one document per submission, and an entry in the store's drift manifest,
+  which lists every report of each build under each measured model version
+  and names the newest (the README's "Storing drift reports"). Its result is
+  `{"processed_by": "calibration-drift", "outcome": "stored", "visibility":
+  "public", "path": ..., "sha256": ..., "bytes": ..., "document_created":
+  true, "newest_submission_id": ...}`, with `outcome` `already_stored` when
+  the store already held the report. A report whose country has no release
+  repo the collector lists, or whose output the disclosure rules make
+  private, stays in intake storage with the result `{"processed_by":
+  "intake-only", "verified_files": 1, "reason": ...}` (`country_not_registered`
+  or `not_public`). The handler rejects a submission whose repo is not its
+  country's release repo (`repo_not_registered`), whose report breaks the
+  format or is already stored with other bytes (`drift_report_refused`), or
+  whose report names another build or model version than its provenance
+  (`provenance_mismatch`). Reports kept in intake storage before the handler
+  was deployed are processed with `python -m telemetry_collector.operations
+  reprocess --kind drift-report --intake-only` (see "Reprocessing").
 
 #### The drift report file
 
@@ -330,8 +344,8 @@ of `"microcosm-us-2024\n"`; the parser refuses it.
 
 A report's `country_code`, `release`, `build_id` and `models` must equal
 those of its submission's provenance. `parse_drift_report` reads only the
-file and doesn't compare them; that is for the drift handler, once one is
-registered.
+file and doesn't compare them; the drift handler does, and rejects a report
+that differs (`provenance_mismatch`).
 
 ### The roles the emitter sends
 
@@ -654,7 +668,10 @@ latest processing round.
   `drift-report` submission may be published publicly, including when
   `licensed_data` is `true`: like a calibration tree, a drift report holds
   weighted totals and per-target values, not records. A UK report's copy on
-  Hugging Face is private only because its whole repo is.
+  Hugging Face is private only because its whole repo is. The drift handler
+  records each report's visibility in its result and writes only a public
+  one to the calibration tree store, which the dashboard shows without
+  sign-in.
 - **Native evidence is never published,** whatever `licensed_data` says. A
   published graph file doesn't link to it: each evidence reference keeps its
   label and SHA-256 but loses its link, whatever the link's scheme (see
@@ -680,14 +697,16 @@ cannot store them. Where the worker job has its calibration tree Blob token,
 country's latest tree (the README's "Moving the latest when releases.json
 changes"), and where it has its private Orrery
 bucket, `orrery-inputs` submissions publish Orrery graph files (see "Orrery
-graph files"). No handler is registered for `drift-report` yet. Until a kind
-has a handler, its submissions only have their bytes checked and are kept in
-intake storage,
+graph files"). With the same Blob token, `drift-report` submissions write
+drift reports to the calibration tree store (see "Drift reports"). Until a
+kind has a handler, its submissions only have their bytes checked and are
+kept in intake storage,
 with the result `{"processed_by": "intake-only", "verified_files": <count>}`;
 an operator reprocesses them once a handler exists. The calibration tree
 handler also keeps a submission in intake storage, with a `reason`, when its
 folder is neither a build folder nor a staged bundle, or its country is not
-one the collector lists.
+one the collector lists; the drift handler does when its country is not one
+the collector lists, or its output would be private.
 
 ### Orrery graph files
 

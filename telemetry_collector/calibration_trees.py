@@ -236,7 +236,9 @@ class KeptInIntakeStorage:
     reason: Literal["folder_not_recognised", "country_not_registered"]
 
 
-def _accepted_at(submission: SubmissionRecord) -> str:
+def accepted_at_text(submission: SubmissionRecord) -> str:
+    """When ``submission`` was accepted, in UTC to the second, ending in Z."""
+
     if submission.accepted_at is None:
         raise RuntimeError("A submission being processed has no accepted_at.")
     return (
@@ -281,7 +283,7 @@ def plan_tree_build(
         "folder": folder,
         "hf_repo": huggingface["repo"],
         "hf_commit": huggingface["commit"],
-        "created_at": _accepted_at(submission),
+        "created_at": accepted_at_text(submission),
         "run_id": provenance["run_id"],
         "paths": {
             file["role"]: f"{folder}/{file['name']}" for file in submission.files

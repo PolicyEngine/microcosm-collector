@@ -1,7 +1,7 @@
 """Who may read an output derived from a submission.
 
 Workers record the visibility this module gives for every output, so the
-calibration tree handler and the Orrery graph handler apply the same rules:
+calibration tree, drift report and Orrery graph handlers apply the same rules:
 
 - calibration trees may be public, including those built from licensed data;
 - drift reports may be public likewise: like a calibration tree, a report holds
