@@ -239,6 +239,46 @@ def test_a_submission_breaking_the_contract_is_refused(
     assert response.status_code == 422
 
 
+def test_a_drift_report_submission_is_refused_as_an_unknown_kind(
+    harness: IntakeHarness,
+) -> None:
+    build_id = "us-cps-calibration-attempt-1"
+    submission = {
+        "contract_version": 1,
+        "kind": "drift-report",
+        "licensed_data": False,
+        "provenance": {
+            "run_id": "us-drift-1",
+            "build_id": build_id,
+            "country_code": "US",
+            "release": "microcosm-us-2024",
+            "huggingface": {
+                "repo": "policyengine/populace-us",
+                "commit": "1" * 40,
+                "folder": f"drift/microcosm-us-2024/{build_id}/policyengine-us_1.459.0",
+            },
+            "models": {
+                "build": {"package": "policyengine-us", "version": "1.400.0"},
+                "measured": {"package": "policyengine-us", "version": "1.459.0"},
+            },
+        },
+        "files": [
+            {
+                "name": "drift_report.json",
+                "role": "drift_report",
+                "size": 4096,
+                "sha256": "9" * 64,
+            }
+        ],
+    }
+
+    response = harness.call("POST", "/v1/submissions", json=submission)
+
+    assert response.status_code == 422
+    assert ["body", "kind"] in [error["loc"] for error in response.json()["detail"]]
+    assert harness.submissions.records() == []
+
+
 def test_another_user_cannot_create_read_or_complete_a_submission(
     harness: IntakeHarness,
 ) -> None:

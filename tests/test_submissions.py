@@ -734,6 +734,29 @@ def test_refuses_unknown_fields() -> None:
         SubmissionRequest.model_validate(calibration_submission(destination="x"))
 
 
+@pytest.mark.parametrize(
+    "models",
+    [
+        None,
+        {
+            "build": {"package": "policyengine-uk", "version": "2.88.0"},
+            "measured": {"package": "policyengine-uk", "version": "2.90.0"},
+        },
+    ],
+    ids=["null", "two-versions"],
+)
+def test_refuses_model_versions_in_provenance(models: Any) -> None:
+    submission = calibration_submission()
+    submission["provenance"]["models"] = models
+
+    with pytest.raises(ValidationError) as refusal:
+        SubmissionRequest.model_validate(submission)
+
+    assert [(error["type"], error["loc"]) for error in refusal.value.errors()] == [
+        ("extra_forbidden", ("provenance", "models"))
+    ]
+
+
 def test_refuses_a_role_from_another_kind() -> None:
     submission = calibration_submission()
     submission["files"][1]["role"] = "schema"
