@@ -9,8 +9,7 @@ calibration trees and ``releases-record`` submissions move a country's latest
 tree (``telemetry_collector.calibration_trees``), and where it has
 an Orrery bucket, ``orrery-inputs`` submissions publish Orrery graph files
 (``telemetry_collector.orrery_graphs``). Otherwise they only have their bytes
-checked, as ``drift-report`` submissions always do until a handler is
-registered for that kind.
+checked.
 
 Run it with ``python -m telemetry_collector.worker``.
 """
@@ -133,7 +132,6 @@ DEFAULT_HANDLERS: Mapping[str, JobHandler] = {
     "calibration-diagnostics": keep_in_intake_storage,
     "orrery-inputs": keep_in_intake_storage,
     "releases-record": keep_in_intake_storage,
-    "drift-report": keep_in_intake_storage,
 }
 
 
