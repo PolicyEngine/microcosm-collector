@@ -17,6 +17,7 @@ interface PackageManifest {
   repository?: { type?: string; url?: string; directory?: string };
   publishConfig?: { access?: string };
   exports: Record<string, string>;
+  scripts: Record<string, string>;
 }
 
 function manifest(): PackageManifest {
@@ -67,6 +68,13 @@ test(
   },
   PACK_TIMEOUT_MS,
 );
+
+test("the package has no drift report module or command", () => {
+  const { exports: exportedModules, scripts } = manifest();
+  const names = [...Object.keys(exportedModules), ...Object.keys(scripts)];
+
+  expect(names.filter((name) => name.includes("drift"))).toEqual([]);
+});
 
 // The MIT license requires its notice in every copy, so the tarball carries
 // the collector's own license text.
