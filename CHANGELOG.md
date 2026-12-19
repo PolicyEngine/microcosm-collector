@@ -1,3 +1,10 @@
+## [0.36.0] - 2026-12-19
+
+### Added
+
+- Register New Zealand (`nz`) on `policyengine/microcosm-nz` in `@policyengine/calibration-tree` (v0.1.9), `RELEASE_REPOS`, and `HUGGINGFACE_DATASETS`.
+
+
 ## [0.35.0] - 2026-12-14
 
 ### Removed
