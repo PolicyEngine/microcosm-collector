@@ -481,7 +481,7 @@ def test_by_default_the_backfill_covers_every_country_and_kind(
 
     operations.main([BACKFILL_COMMAND])
 
-    assert list(given["countries"]) == ["us", "uk", "be"]
+    assert list(given["countries"]) == ["us", "uk", "be", "nz"]
     assert sorted(given["kinds"]) == ["release", "staging"]
     assert given["dry_run"] is False
 
@@ -608,6 +608,7 @@ def test_the_backfill_prints_one_document_per_outcome_under_its_step_then_the_su
             "us": {"build": LATEST_BUILD, "made_latest": True},
             "uk": {"build": None, "made_latest": None},
             "be": {"build": None, "made_latest": None},
+            "nz": {"build": None, "made_latest": None},
         },
     }
     assert summary["staging_runs"]["us"]["outcomes"] == {"built": 1}

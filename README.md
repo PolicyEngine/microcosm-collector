@@ -2931,6 +2931,7 @@ The datasets the worker jobs read are listed once, in `HUGGINGFACE_DATASETS`:
 | `policyengine/populace-us` | US releases | no: it is public |
 | `policyengine/populace-uk-private` | UK releases | yes |
 | `policyengine/populace-be-private` | Belgian releases | yes |
+| `policyengine/microcosm-nz` | New Zealand releases | no: it is public |
 | `policyengine/populace-us-staging` | US staging builds and run files | yes |
 | `policyengine/populace-uk-staging` | UK staging builds and run files | yes |
 

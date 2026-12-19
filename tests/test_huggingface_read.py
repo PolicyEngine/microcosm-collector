@@ -64,6 +64,7 @@ def test_the_collector_reads_the_registered_release_and_staging_datasets() -> No
         "policyengine/populace-us": DatasetPurpose.RELEASES,
         "policyengine/populace-uk-private": DatasetPurpose.RELEASES,
         "policyengine/populace-be-private": DatasetPurpose.RELEASES,
+        "policyengine/microcosm-nz": DatasetPurpose.RELEASES,
         "policyengine/populace-us-staging": DatasetPurpose.STAGING,
         "policyengine/populace-uk-staging": DatasetPurpose.STAGING,
     }

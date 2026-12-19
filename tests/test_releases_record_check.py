@@ -364,7 +364,9 @@ def test_only_switched_on_datasets_get_the_releases_json_check(
         HuggingFaceReadSettings(token=EXAMPLE_TOKEN), client=hub.client()
     )
     uk_releases = replace(HUGGINGFACE_DATASETS[1], checks_releases_record=True)
-    uk_staging = HUGGINGFACE_DATASETS[4]
+    uk_staging = next(
+        d for d in HUGGINGFACE_DATASETS if d.name == "policyengine/populace-uk-staging"
+    )
 
     findings = run_checks(reader, [uk_releases, uk_staging])
 

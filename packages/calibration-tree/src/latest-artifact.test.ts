@@ -85,11 +85,13 @@ test("hashes calibration diagnostics before parsing JSON", () => {
 
 test("a country parameter names its own country or is not configured, never US by fallback", () => {
   expect(countryParam("be")).toEqual({ configured: true, country: "be", explicit: true });
+  expect(countryParam("nz")).toEqual({ configured: true, country: "nz", explicit: true });
   expect(countryParam("uk")).toEqual({ configured: true, country: "uk", explicit: true });
   expect(countryParam("us")).toEqual({ configured: true, country: "us", explicit: true });
   expect(countryParam("BE")).toEqual({ configured: false, requested: "BE" });
+  expect(countryParam("NZ")).toEqual({ configured: false, requested: "NZ" });
   expect(countryParam("fr")).toEqual({ configured: false, requested: "fr" });
-  expect(countryParam("nz")).toEqual({ configured: false, requested: "nz" });
+  expect(countryParam("jp")).toEqual({ configured: false, requested: "jp" });
   expect(countryParam(null)).toEqual({ configured: true, country: "us", explicit: false });
 });
 
@@ -100,13 +102,13 @@ test("the conformance fixture is a registered code that requests cannot select",
 });
 
 test("a country without a configured release is a 404 not-configured response", () => {
-  expect(classifyApiError(new CountryNotConfiguredError("nz"))).toEqual({
+  expect(classifyApiError(new CountryNotConfiguredError("jp"))).toEqual({
     status: 404,
     body: {
       error: "country_not_configured",
-      requested_country: "nz",
+      requested_country: "jp",
       reason: "unknown_country",
-      detail: 'No Microcosm calibration release is configured for country "nz".',
+      detail: 'No Microcosm calibration release is configured for country "jp".',
     },
   });
   expect(classifyApiError(new CountryNotConfiguredError("be", "no_published_release"))).toEqual({
