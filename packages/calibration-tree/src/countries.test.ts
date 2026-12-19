@@ -102,10 +102,19 @@ test("keeps the live registrations on their published repositories and labels", 
     geography: "Belgium",
     visibility: "private",
   });
+  expect(countryRegistration("nz")).toMatchObject({
+    repo: "policyengine/microcosm-nz",
+    repo_env: "MICROCOSM_NZ_HF_REPO",
+    revision_env: "MICROCOSM_NZ_HF_REVISION",
+    label: "New Zealand",
+    dataset_label: "Microcosm NZ",
+    geography: "New Zealand",
+    visibility: "public",
+  });
 });
 
 test("selectable countries follow registry order and exclude fixtures", () => {
-  expect(selectableCountries()).toEqual(["us", "uk", "be"]);
+  expect(selectableCountries()).toEqual(["us", "uk", "be", "nz"]);
   expect(countryRegistration("zz").fixture).toBe(true);
   expect(countryRegistration("am").fixture).toBe(true);
   expect(selectableCountries()).not.toContain("zz");
@@ -135,6 +144,7 @@ test("repository resolution applies explicit deployment overrides", () => {
     revision: "staging-revision",
   });
   expect(resolveRegisteredStagingRepository("be", {})).toBeNull();
+  expect(resolveRegisteredStagingRepository("nz", {})).toBeNull();
 });
 
 test("fixture registrations are valid countries that requests cannot select", () => {
@@ -149,6 +159,7 @@ test("fixture registrations are valid countries that requests cannot select", ()
 test("a country parameter is exact; only its absence selects the registry default", () => {
   expect(DEFAULT_COUNTRY).toBe("us");
   expect(countryParam("be")).toEqual({ configured: true, country: "be", explicit: true });
+  expect(countryParam("nz")).toEqual({ configured: true, country: "nz", explicit: true });
   expect(countryParam("uk")).toEqual({ configured: true, country: "uk", explicit: true });
   expect(countryParam("us")).toEqual({ configured: true, country: "us", explicit: true });
   expect(countryParam("")).toEqual({ configured: true, country: DEFAULT_COUNTRY, explicit: false });
@@ -158,8 +169,8 @@ test("a country parameter is exact; only its absence selects the registry defaul
     country: DEFAULT_COUNTRY,
     explicit: false,
   });
-  // The production report (2026-10-20): ?country=nz served the US release.
-  expect(countryParam("nz")).toEqual({ configured: false, requested: "nz" });
+  expect(countryParam("jp")).toEqual({ configured: false, requested: "jp" });
+  expect(countryParam("NZ")).toEqual({ configured: false, requested: "NZ" });
   expect(countryParam("BE")).toEqual({ configured: false, requested: "BE" });
   expect(countryParam("fr")).toEqual({ configured: false, requested: "fr" });
   expect(countryParam(" us")).toEqual({ configured: false, requested: " us" });
@@ -216,18 +227,22 @@ test("property: any string resolves to itself or is not configured", () => {
 });
 
 test("a not-configured error names the requested code and why it has no release", () => {
-  const unknown = new CountryNotConfiguredError("nz");
+  const unknown = new CountryNotConfiguredError("jp");
   expect(unknown.body()).toEqual({
     error: "country_not_configured",
-    requested_country: "nz",
+    requested_country: "jp",
     reason: "unknown_country",
-    detail: 'No Microcosm calibration release is configured for country "nz".',
+    detail: 'No Microcosm calibration release is configured for country "jp".',
   });
   expect(isCountryNotConfiguredBody(unknown.body())).toBe(true);
   // A registered country without a manifest entry: a newly registered country
   // before its first publication.
   expect(new CountryNotConfiguredError("be").body()).toMatchObject({
     requested_country: "be",
+    reason: "no_published_release",
+  });
+  expect(new CountryNotConfiguredError("nz").body()).toMatchObject({
+    requested_country: "nz",
     reason: "no_published_release",
   });
   expect(new CountryNotConfiguredError("zz").reason).toBe("unknown_country");
@@ -248,6 +263,9 @@ test("capability gates read the registration", () => {
     "compare",
     "cross_dataset",
   ]);
+  expect(countryCapabilities("nz")).toEqual(["calibration", "targets", "compare"]);
+  expect(hasCapability("nz", "cross_dataset")).toBe(false);
+  expect(hasCapability("nz", "staging")).toBe(false);
   expect(countryCapabilities("zz")).toEqual(["calibration", "targets", "compare"]);
   expect(isCountryCapability("staging")).toBe(true);
   expect(isCountryCapability("dashboard_admin")).toBe(false);
@@ -259,6 +277,7 @@ test("only the UK resolves its current release through a line pointer", () => {
   expect(countryPointerPath("uk")).toBe("latest-national.json");
   expect(countryPointerPath("us")).toBe("latest.json");
   expect(countryPointerPath("be")).toBe("latest.json");
+  expect(countryPointerPath("nz")).toBe("latest.json");
   for (const country of COUNTRIES) {
     const pointer = countryRegistration(country).pointer_path;
     if (pointer != null) expect(pointer).toMatch(/^latest-[a-z]+(-k[1-9][0-9]*)?\.json$/);

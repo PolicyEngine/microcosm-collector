@@ -145,6 +145,9 @@ HUGGINGFACE_DATASETS: Final[tuple[HuggingFaceDataset, ...]] = (
     ),
     HuggingFaceDataset("policyengine/populace-uk-private", DatasetPurpose.RELEASES),
     HuggingFaceDataset("policyengine/populace-be-private", DatasetPurpose.RELEASES),
+    HuggingFaceDataset(
+        "policyengine/microcosm-nz", DatasetPurpose.RELEASES, public=True
+    ),
     HuggingFaceDataset("policyengine/populace-us-staging", DatasetPurpose.STAGING),
     HuggingFaceDataset("policyengine/populace-uk-staging", DatasetPurpose.STAGING),
 )

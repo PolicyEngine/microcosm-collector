@@ -148,6 +148,7 @@ RELEASE_REPOS: Mapping[str, str] = {
     "us": "policyengine/populace-us",
     "uk": "policyengine/populace-uk-private",
     "be": "policyengine/populace-be-private",
+    "nz": "policyengine/microcosm-nz",
 }
 STAGING_REPOS: Mapping[str, str] = {
     "us": "policyengine/populace-us-staging",
