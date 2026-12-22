@@ -729,6 +729,15 @@ def test_submission_ids_without_reports_or_promotions_are_unchanged(
     }
 
 
+def test_a_null_promotion_keeps_the_submission_id() -> None:
+    submission = releases_record_submission()
+    submission["provenance"]["promotion"] = None
+
+    request = SubmissionRequest.model_validate(submission)
+
+    assert derive_submission_id(request) == "sub-d9631e2f439416835784bb726c27dacb"
+
+
 # Verification reports ------------------------------------------------------------
 
 VERIFICATION_REPORT_LIMIT = 4 * MEBIBYTE
@@ -862,6 +871,20 @@ PROMOTION_CASES = [
         releases_record_submission,
         promotion(forced_reason="r" * 500),
         None,
+    ),
+    # str.strip() leaves U+FEFF, which is not white space to Python; the
+    # package's promotion record command must accept the same reasons.
+    (
+        "reason-of-a-byte-order-mark",
+        releases_record_submission,
+        promotion(forced_reason="\ufeff"),
+        None,
+    ),
+    (
+        "reason-of-unicode-spaces",
+        releases_record_submission,
+        promotion(forced_reason=" \u00a0\u3000 "),
+        "blank",
     ),
     # The rules of each change.
     (

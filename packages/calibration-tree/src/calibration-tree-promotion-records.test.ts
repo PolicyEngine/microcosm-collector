@@ -239,6 +239,25 @@ test.each([
   );
 });
 
+// The collector's PromotionRecord sees a reason as Python's str.strip() does:
+// U+FEFF is not white space there, so a reason of it alone is not blank, and
+// the command must accept every reason the collector accepted.
+test.each([
+  ["a byte-order mark alone", "\ufeff", true],
+  ["a byte-order mark among spaces", " \ufeff ", true],
+  ["Unicode spaces alone", " \u00a0\u3000 ", false],
+])("a forced reason of %s is accepted as the collector accepts it", async (_case, reason, accepted) => {
+  const records = await recordsModule();
+  const parse = () =>
+    records.parsePromotionRecordRequest(recordRequest({ promotion: promotion({ forced_reason: reason }) }));
+
+  if (accepted) {
+    expect(parse).not.toThrow();
+  } else {
+    expect(parse).toThrow(records.PromotionRecordRequestError);
+  }
+});
+
 // Reading a record -----------------------------------------------------------------
 
 test("reads a stored record with get alone", async () => {
