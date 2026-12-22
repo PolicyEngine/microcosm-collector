@@ -953,8 +953,16 @@ def test_the_checks_summary_entry_tells_the_sync_which_checks_finished() -> None
     from tests.huggingface_fakes import FakeHuggingFace
 
     hub = FakeHuggingFace(token="hf_test_collector_read_token")
+    # Each release repo holds a releases.json that lists no release, which the
+    # rules accept, so each switched-on releases.json check finishes.
+    empty_record = json.dumps({"schema_version": 1, "default": None, "releases": {}})
     for dataset in HUGGINGFACE_DATASETS:
-        hub.add_dataset(dataset.name, private=not dataset.public)
+        files = (
+            {"releases.json": empty_record.encode()}
+            if dataset.checks_releases_record
+            else None
+        )
+        hub.add_dataset(dataset.name, files, private=not dataset.public)
     output = io.StringIO()
     check_main(
         {TOKEN_VARIABLE: "hf_test_collector_read_token"},
@@ -965,9 +973,15 @@ def test_the_checks_summary_entry_tells_the_sync_which_checks_finished() -> None
 
     report = parse_report(entries)
 
+    record_datasets = [
+        dataset.name
+        for dataset in HUGGINGFACE_DATASETS
+        if dataset.checks_releases_record
+    ]
+    assert record_datasets
     assert report.completed
     assert report.completed_checks == ran(
-        *(dataset.name for dataset in HUGGINGFACE_DATASETS)
+        *(dataset.name for dataset in HUGGINGFACE_DATASETS), record=record_datasets
     )
 
 

@@ -12,6 +12,7 @@ dependencies = [
   "google-auth>=2.35,<3",
   "google-cloud-storage>=3,<4",
   "httpx>=0.28,<1",
+  "microcosm-emitter-interface>=0.22,<1",
   "psycopg[binary]>=3.2,<4",
   "pyjwt>=2.10,<3",
   "requests>=2.32,<3",

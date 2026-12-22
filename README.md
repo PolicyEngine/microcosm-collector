@@ -3071,7 +3071,8 @@ worker job mounts, and runs two checks:
 1. **Token check.** It requests every dataset in `HUGGINGFACE_DATASETS` once.
    Any answer but HTTP 200 is a problem, including a redirect or no answer.
 2. **`releases.json` check.** For each dataset whose entry sets
-   `checks_releases_record`, at that dataset's head commit:
+   `checks_releases_record` (the release repos named in "The `releases.json`
+   check" below), at that dataset's head commit:
    - there is exactly one `releases.json`, at the root, and no `latest*.json`
      file anywhere;
    - the record passes the rules in `microcosm_emitter_interface.releases`,
@@ -3080,7 +3081,9 @@ worker job mounts, and runs two checks:
      release, and every listed build has its folder and a
      `release_manifest.json` naming the same release and build;
    - every file in a listed build's folder is in the `artifacts` map of that
-     build's `release_manifest.json` and has the SHA-256 the map records.
+     build's `release_manifest.json` and has the SHA-256 the map records, or,
+     when the map doesn't list it, the build's `sha256sums.txt` records it
+     with the file's SHA-256 (see below).
      `manifest_file_digests` reads each entry's `path`, the file's bare name
      in the build folder, and its `sha256`. Files stored with LFS are
      compared by the SHA-256 Hugging Face records for their content, without
@@ -3093,7 +3096,8 @@ worker job mounts, and runs two checks:
    entries change only `withdrawn`; nothing inside an existing build folder
    is added, changed or removed) need that earlier state, so only the release
    writer applies them. The file check above finds any later change to a
-   build's files except a change to those three.
+   build's files except a change to those three, or the deletion of a file
+   that only the build's `sha256sums.txt` records.
 
 **Problems and issues.** Each problem is one JSON log entry with severity
 `ERROR`, naming the check, the dataset and a code such as `HTTP_404`,
@@ -3113,9 +3117,9 @@ check, dataset and code, each with the `huggingface-check` label:
 - a completed run that no longer finds a problem closes its issue, with a
   comment, but only if that run finished the check that found it: a
   dataset's `releases.json` check that stopped (at a read error, a missing or
-  unreadable record, a failed token check, or without the rules package)
-  leaves its issues as they are, and so does a check that could not compare
-  a listed build's files with its manifest. The check's summary entry lists
+  unreadable record, or a failed token check) leaves its issues as they are,
+  and so does a check that could not compare a listed build's files with its
+  manifest. The check's summary entry lists
   the datasets whose `releases.json` check ran to its end. An issue for a
   check that no longer runs (it was switched off for its dataset, or the
   dataset is no longer checked), or for a dataset with a build whose files
@@ -3190,41 +3194,32 @@ The environment, its secrets, the pool, the account and its access are created
 once by hand; the deploy does not change them. The workflow's `GITHUB_TOKEN` opens and
 changes the issues, so it needs no other GitHub credential.
 
-**Switching on the `releases.json` check.** It is off for every dataset. For
-a dataset, it can be switched on once:
+**The `releases.json` check.** It runs on the three release repos that
+publish builds side by side with `releases.json`, whose entries in
+`HUGGINGFACE_DATASETS` set `checks_releases_record`:
+`policyengine/populace-us`, `policyengine/populace-uk-private` and
+`policyengine/populace-be-private`. The staging repos hold no
+`releases.json`. `policyengine/microcosm-nz` stays off: its release manifests
+have no `artifacts` map, so the check could never compare its builds' files.
+The rules come from the microcosm-emitter-interface package, a runtime
+dependency installed in the image, as `microcosm_emitter_interface.releases`:
+the code the emitter's release writer and Microcosm's publisher run.
 
-1. the microcosm-emitter-interface package, with
-   `microcosm_emitter_interface.releases` (PolicyEngine/microcosm-emitter#24),
-   is published and added to this collector's dependencies;
-2. Microcosm publishes the dataset's builds into their folders with the
-   release manifest decided on 2026-10-29 (H2c): today's `artifacts` map,
-   each entry with `kind`, `role`, `repo_id`, `sha256` and a bare `path`,
-   and no `revision`;
-3. the dataset publishes builds side by side with `releases.json`, and its
-   `latest*.json` files are deleted. Before that, the check would report them
-   every day;
-4. every file in each listed build's folder is in that build's `artifacts`
-   map, apart from the manifests and the checksum list. Otherwise the check
-   reports each other file as `FILE_NOT_IN_MANIFEST` every day, in an issue
-   that can't close, because build folders never change.
+A file in a listed build's folder that the build's `artifacts` map doesn't
+list is accepted when the build's `sha256sums.txt` records it with the file's
+SHA-256. Three `microcosm-us-2024-local` builds in `policyengine/populace-us`
+hold six such files each, published before the manifest listed every file,
+and build folders never change. Such a file is compared with the checksum
+list as the map's files are with the map: an LFS file by the SHA-256 Hugging
+Face records, any other file downloaded and hashed. A file whose SHA-256
+differs from the list's is `SHA256_MISMATCH`, naming the list, and a file in
+neither is `FILE_NOT_IN_MANIFEST`. Each row of the list that isn't blank must
+be a lowercase hexadecimal SHA-256, two spaces (or a space and `*`) and a bare
+file name, each name once. A list that isn't gives one
+`CHECKSUM_LIST_UNREADABLE` for its build, and every file of that build outside
+the map is then `FILE_NOT_IN_MANIFEST`.
 
-`policyengine/populace-uk-private` and `policyengine/populace-us` meet the
-second and third since their switches on 2026-11-09 and 2026-11-11.
-`policyengine/populace-us` doesn't meet the fourth yet. Each of its three
-`microcosm-us-2024-local` builds holds six files that its checksum list
-records but its manifest doesn't declare, which the switch copied as they
-were. So either the check must also accept files a build's checksum list
-records, or those builds must stay unchecked.
-
-Then one change sets `checks_releases_record=True` on that dataset's entry.
-`tests/test_releases_record_check.py` tests the check against the real rules,
-and is skipped until the package is installed. To run it now against a
-checkout of PolicyEngine/microcosm-emitter:
-
-```bash
-uv run --with ../microcosm-emitter/packages/microcosm-emitter-interface \
-  python -m pytest tests/test_releases_record_check.py
-```
+`tests/test_releases_record_check.py` tests the check against the real rules.
 
 ## Releases
 

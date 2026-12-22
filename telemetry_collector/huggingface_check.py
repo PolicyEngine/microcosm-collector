@@ -7,7 +7,8 @@ a day. It runs two checks:
    with the collector's read token and reports each one that answers with
    anything but HTTP 200, including a redirect or no answer at all.
 2. **The releases.json check**, for each dataset whose entry sets
-   ``checks_releases_record``, confirms at the dataset's head commit that:
+   ``checks_releases_record`` (the US, UK and BE release repos), confirms at
+   the dataset's head commit that:
 
    - there is exactly one ``releases.json``, at the root, and no
      ``latest*.json`` pointer file anywhere;
@@ -17,19 +18,20 @@ a day. It runs two checks:
      and every listed build has its folder and a manifest naming it;
    - every file in each listed build's folder, other than its manifests and
      its checksum list, is in that build's ``artifacts`` map and still has the
-     SHA-256 the map records. Files stored with LFS are compared by the
-     SHA-256 Hugging Face records for their content, without a download;
-     other files are downloaded and hashed.
+     SHA-256 the map records. A file the map doesn't list is accepted when
+     the build's checksum list, ``sha256sums.txt``, records it with the
+     file's SHA-256: some builds were published before their manifest listed
+     every file. Files stored with LFS are compared by the SHA-256 Hugging
+     Face records for their content, without a download; other files are
+     downloaded and hashed.
 
    The rules that compare one write with the state before it (existing build
    entries change only ``withdrawn``; no file inside an existing build folder
    is added, changed or removed) need the earlier state, so only the release
-   writer can apply them. Checking every file against its manifest finds a
-   later change to any file except the two manifests and the checksum list.
-
-   The interface package is imported only when a dataset sets
-   ``checks_releases_record``, and no dataset does yet: see the README's
-   "Daily Hugging Face check" for what switching it on needs.
+   writer can apply them. Checking every file against its manifest or its
+   checksum list finds a later change to any file except the two manifests
+   and the checksum list, or the deletion of a file that only the checksum
+   list records.
 
 Each problem is printed as one JSON log entry with severity ``ERROR``, which
 Cloud Logging reads from a job's standard output, followed by one summary
@@ -44,7 +46,6 @@ Run it with ``python -m telemetry_collector.huggingface_check``.
 from __future__ import annotations
 
 import hashlib
-import importlib
 import json
 import re
 import sys
@@ -54,6 +55,7 @@ from types import ModuleType
 from typing import IO, Any, Final
 
 import httpx
+from microcosm_emitter_interface import releases as release_rules
 
 from telemetry_collector.huggingface_read import (
     HUGGINGFACE_DATASETS,
@@ -67,16 +69,26 @@ from telemetry_collector.huggingface_read import (
 TOKEN_CHECK: Final = "token_access"
 RELEASES_RECORD_CHECK: Final = "releases_record"
 CONFIGURATION_CHECK: Final = "configuration"
-RELEASE_RULES_MODULE: Final = "microcosm_emitter_interface.releases"
-RELEASE_RULES_DISTRIBUTION: Final = "microcosm-emitter-interface"
 PROBLEMS_FOUND_EXIT_CODE: Final = 1
 CONFIGURATION_EXIT_CODE: Final = 2
 _SHA256: Final = re.compile(r"^[0-9a-f]{64}$")
+#: The checksum list Microcosm's publisher writes into some build folders:
+#: one row per file, its SHA-256 and its bare name.
+CHECKSUM_LIST_NAME: Final = "sha256sums.txt"
+#: One row of a checksum list, as ``sha256sum`` writes it: a lowercase
+#: hexadecimal SHA-256, two spaces (or a space and ``*``, its binary mode) and
+#: a bare file name, which neither starts with whitespace nor holds a slash or
+#: a backslash.
+_CHECKSUM_LIST_ROW: Final = re.compile(
+    r"^(?P<sha256>[0-9a-f]{64})(?:  | \*)(?P<name>[^/\\\s][^/\\]*)$"
+)
 #: Files Microcosm's publisher writes into every build folder beside the
 #: release manifest without listing them in its ``artifacts`` map: the build
-#: manifest, and for some releases the checksum list. They need no entry.
+#: manifest, and for some releases the checksum list. They need no entry. The
+#: checksum list also vouches for any other file the map doesn't list, when
+#: it records the file with the file's own SHA-256.
 BUILD_FOLDER_FILES_OUTSIDE_ARTIFACTS: Final = frozenset(
-    {"build_manifest.json", "sha256sums.txt"}
+    {"build_manifest.json", CHECKSUM_LIST_NAME}
 )
 
 
@@ -130,23 +142,6 @@ def check_token_access(
 # The releases.json check ----------------------------------------------------------
 
 
-class ReleaseRulesUnavailableError(RuntimeError):
-    """The interface package that holds the releases.json rules is missing."""
-
-
-def load_release_rules() -> ModuleType:
-    """Import the releases.json rules from the interface package."""
-
-    try:
-        return importlib.import_module(RELEASE_RULES_MODULE)
-    except ModuleNotFoundError as error:
-        raise ReleaseRulesUnavailableError(
-            f"The releases.json check needs the {RELEASE_RULES_DISTRIBUTION} "
-            f"package, which provides {RELEASE_RULES_MODULE}, and it is not "
-            "installed."
-        ) from error
-
-
 def manifest_file_digests(manifest: object) -> dict[str, str]:
     """Each file a build's ``release_manifest.json`` lists, with its SHA-256.
 
@@ -179,6 +174,34 @@ def manifest_file_digests(manifest: object) -> dict[str, str]:
         if name in digests:
             raise ValueError(f"{name} is listed twice.")
         digests[name] = sha256
+    return digests
+
+
+def checksum_list_digests(content: bytes) -> dict[str, str]:
+    """Each file a build's ``sha256sums.txt`` records, with its SHA-256.
+
+    Each row that isn't blank must be a lowercase hexadecimal SHA-256, two
+    spaces (or a space and ``*``) and a bare file name, each name listed once,
+    as Microcosm's publisher writes it. Anything else raises ``ValueError``.
+    """
+
+    digests: dict[str, str] = {}
+    # A list that isn't UTF-8 raises UnicodeDecodeError, a ValueError.
+    for number, row in enumerate(content.decode("utf-8").splitlines(), start=1):
+        if not row.strip():
+            continue
+        match = _CHECKSUM_LIST_ROW.fullmatch(row)
+        if match is None:
+            raise ValueError(
+                f"Row {number} is not a lowercase hexadecimal SHA-256, two "
+                "spaces and a bare file name."
+            )
+        name = match["name"]
+        if name in {".", ".."}:
+            raise ValueError(f"Row {number} names no file.")
+        if name in digests:
+            raise ValueError(f"{name} is listed twice.")
+        digests[name] = match["sha256"]
     return digests
 
 
@@ -308,6 +331,28 @@ def _check_build_files(
             f"SHA-256 in its artifacts map: {error}",
         )
         return False
+    checksum_list_path = f"{folder}/{CHECKSUM_LIST_NAME}"
+    # The files the build's checksum list records, or None when the build has
+    # no readable checksum list.
+    recorded_digests: dict[str, str] | None = None
+    if checksum_list_path in files:
+        try:
+            recorded_digests = checksum_list_digests(read_manifest(checksum_list_path))
+        except ValueError as error:
+            report(
+                "CHECKSUM_LIST_UNREADABLE",
+                f"{checksum_list_path} does not record its build's files as "
+                f"rows of a SHA-256 and a bare file name: {error}",
+            )
+
+    def published_sha256(listed: DatasetFile) -> str:
+        return (
+            listed.lfs_sha256
+            or hashlib.sha256(
+                reader.read_file(dataset, listed.path, revision)
+            ).hexdigest()
+        )
+
     for name, expected_sha256 in sorted(digests.items()):
         if name == manifest_name:
             continue
@@ -316,25 +361,40 @@ def _check_build_files(
         if listed is None:
             report("FILE_MISSING", f"{path} is in {manifest_path} but not published.")
             continue
-        published_sha256 = (
-            listed.lfs_sha256
-            or hashlib.sha256(reader.read_file(dataset, path, revision)).hexdigest()
-        )
-        if published_sha256 != expected_sha256:
+        published = published_sha256(listed)
+        if published != expected_sha256:
             report(
                 "SHA256_MISMATCH",
-                f"{path} has SHA-256 {published_sha256}, but {manifest_path} "
+                f"{path} has SHA-256 {published}, but {manifest_path} "
                 f"records {expected_sha256}.",
             )
     for path in sorted(files):
         name = path.removeprefix(f"{folder}/")
         if (
-            path.startswith(f"{folder}/")
-            and name != manifest_name
-            and name not in BUILD_FOLDER_FILES_OUTSIDE_ARTIFACTS
-            and name not in digests
+            not path.startswith(f"{folder}/")
+            or name == manifest_name
+            or name in BUILD_FOLDER_FILES_OUTSIDE_ARTIFACTS
+            or name in digests
         ):
+            continue
+        if recorded_digests is None:
             report("FILE_NOT_IN_MANIFEST", f"{path} is not listed in {manifest_path}.")
+            continue
+        recorded_sha256 = recorded_digests.get(name)
+        if recorded_sha256 is None:
+            report(
+                "FILE_NOT_IN_MANIFEST",
+                f"{path} is not listed in {manifest_path} or recorded in "
+                f"{checksum_list_path}.",
+            )
+            continue
+        published = published_sha256(files[path])
+        if published != recorded_sha256:
+            report(
+                "SHA256_MISMATCH",
+                f"{path} has SHA-256 {published}, but {checksum_list_path} "
+                f"records {recorded_sha256}.",
+            )
     return True
 
 
@@ -345,13 +405,11 @@ def run_checks(
     reader: HuggingFaceReader,
     datasets: Sequence[HuggingFaceDataset] = HUGGINGFACE_DATASETS,
     *,
-    release_rules_loader: Callable[[], ModuleType] = load_release_rules,
+    release_rules: ModuleType = release_rules,
 ) -> list[Finding]:
     """Every check, for every dataset; an empty list means all passed."""
 
-    return run_all_checks(
-        reader, datasets, release_rules_loader=release_rules_loader
-    ).findings
+    return run_all_checks(reader, datasets, release_rules=release_rules).findings
 
 
 @dataclass(frozen=True)
@@ -366,36 +424,22 @@ def run_all_checks(
     reader: HuggingFaceReader,
     datasets: Sequence[HuggingFaceDataset] = HUGGINGFACE_DATASETS,
     *,
-    release_rules_loader: Callable[[], ModuleType] = load_release_rules,
+    release_rules: ModuleType = release_rules,
 ) -> CheckOutcome:
     """Every check for every dataset, and which releases.json checks finished.
 
     A dataset's releases.json check finishes when it runs to its end. It
-    doesn't when the dataset's token check failed, the rules package is
-    missing, a read failed, the record is missing or unreadable, or a listed
-    build's files could not be compared with its manifest: then the problems
-    it found before are neither confirmed nor ruled out.
+    doesn't when the dataset's token check failed, a read failed, the record
+    is missing or unreadable, or a listed build's files could not be compared
+    with its manifest: then the problems it found before are neither
+    confirmed nor ruled out. ``release_rules`` is the interface package's
+    ``microcosm_emitter_interface.releases``; tests pass a stand-in.
     """
 
     findings, head_commits = check_token_access(reader, datasets)
     record_datasets = [
         dataset for dataset in datasets if dataset.checks_releases_record
     ]
-    if not record_datasets:
-        return CheckOutcome(findings, ())
-    try:
-        release_rules = release_rules_loader()
-    except ReleaseRulesUnavailableError as error:
-        findings.extend(
-            Finding(
-                dataset.name,
-                RELEASES_RECORD_CHECK,
-                "RELEASE_RULES_UNAVAILABLE",
-                str(error),
-            )
-            for dataset in record_datasets
-        )
-        return CheckOutcome(findings, ())
     completed: list[str] = []
     for dataset in record_datasets:
         # The token check has already reported a dataset that did not answer.

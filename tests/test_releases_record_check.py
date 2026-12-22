@@ -1,12 +1,7 @@
 """The releases.json check applies the interface package's rules to a dataset.
 
-These tests need ``microcosm_emitter_interface.releases``, from the
-microcosm-emitter-interface package, which is not published yet. Until it is a
-dependency they are skipped. To run them against a checkout of
-PolicyEngine/microcosm-emitter::
-
-    uv run --with ../microcosm-emitter/packages/microcosm-emitter-interface \\
-      pytest tests/test_releases_record_check.py
+The rules are ``microcosm_emitter_interface.releases``, from the
+microcosm-emitter-interface package, a runtime dependency of the collector.
 """
 
 import hashlib
@@ -15,9 +10,9 @@ from dataclasses import replace
 
 import httpx
 import pytest
+from microcosm_emitter_interface import releases as release_rules
 
 from telemetry_collector.huggingface_check import (
-    RELEASE_RULES_MODULE,
     RELEASES_RECORD_CHECK,
     check_releases_record,
     run_checks,
@@ -28,11 +23,6 @@ from telemetry_collector.huggingface_read import (
     HuggingFaceReadSettings,
 )
 from tests.huggingface_fakes import CONTENT_HOST, FakeHuggingFace
-
-release_rules = pytest.importorskip(
-    RELEASE_RULES_MODULE,
-    reason="microcosm-emitter-interface is not a dependency until it is published",
-)
 
 EXAMPLE_TOKEN = "hf_test_collector_read_token"
 UK_RELEASES = "policyengine/populace-uk-private"

@@ -131,9 +131,10 @@ class HuggingFaceDataset:
     purpose: DatasetPurpose
     #: Public datasets are readable without the token, so it is not scoped to them.
     public: bool = False
-    #: The daily check applies the releases.json rules to this dataset. Set it
-    #: only once the dataset publishes builds side by side with releases.json
-    #: and its latest*.json pointer files are deleted.
+    #: The daily check applies the releases.json rules to this dataset. It is
+    #: set on each release repo that publishes builds side by side with
+    #: releases.json and whose release manifests list their build's files in
+    #: an ``artifacts`` map.
     checks_releases_record: bool = False
 
 
@@ -141,10 +142,23 @@ class HuggingFaceDataset:
 #: Adding a dataset here also means adding it to the token's scope.
 HUGGINGFACE_DATASETS: Final[tuple[HuggingFaceDataset, ...]] = (
     HuggingFaceDataset(
-        "policyengine/populace-us", DatasetPurpose.RELEASES, public=True
+        "policyengine/populace-us",
+        DatasetPurpose.RELEASES,
+        public=True,
+        checks_releases_record=True,
     ),
-    HuggingFaceDataset("policyengine/populace-uk-private", DatasetPurpose.RELEASES),
-    HuggingFaceDataset("policyengine/populace-be-private", DatasetPurpose.RELEASES),
+    HuggingFaceDataset(
+        "policyengine/populace-uk-private",
+        DatasetPurpose.RELEASES,
+        checks_releases_record=True,
+    ),
+    HuggingFaceDataset(
+        "policyengine/populace-be-private",
+        DatasetPurpose.RELEASES,
+        checks_releases_record=True,
+    ),
+    # Its release manifests have no artifacts map, so the releases.json check
+    # could not compare its builds' files, and stays off.
     HuggingFaceDataset(
         "policyengine/microcosm-nz", DatasetPurpose.RELEASES, public=True
     ),
