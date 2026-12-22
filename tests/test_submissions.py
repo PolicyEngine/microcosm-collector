@@ -698,3 +698,30 @@ def test_null_provenance_fields_are_hashed_as_json_null() -> None:
     assert derive_submission_id(SubmissionRequest.model_validate(submission)) == (
         "sub-" + hashlib.sha256(hashed_form).hexdigest()[:32]
     )
+
+
+@pytest.mark.parametrize(
+    ("make_request", "submission_id"),
+    [
+        (calibration_submission, "sub-7dd8c1e9b864b9df3ac050a2910dcebf"),
+        (orrery_submission, "sub-b9d8f9ceebd05d356237c4c24be3d349"),
+        (releases_record_submission, "sub-d9631e2f439416835784bb726c27dacb"),
+    ],
+    ids=["calibration-diagnostics", "orrery-inputs", "releases-record"],
+)
+def test_submission_ids_without_reports_or_promotions_are_unchanged(
+    make_request: Any, submission_id: str
+) -> None:
+    # The IDs derive_submission_id gave at ac16b41, before a submission could
+    # carry a verification report or provenance.promotion: a request without
+    # either keeps the ID it had then, so no stored submission's ID changes.
+    request = SubmissionRequest.model_validate(make_request())
+
+    assert derive_submission_id(request) == submission_id
+    assert set(request.provenance.model_dump(mode="json")) == {
+        "run_id",
+        "build_id",
+        "country_code",
+        "release",
+        "huggingface",
+    }
