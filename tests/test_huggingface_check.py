@@ -31,21 +31,53 @@ from telemetry_collector.huggingface_check import (
 from telemetry_collector.huggingface_read import (
     HUGGINGFACE_DATASETS,
     TOKEN_VARIABLE,
+    DatasetPurpose,
     HuggingFaceReader,
     HuggingFaceReadSettings,
 )
-from tests.huggingface_fakes import FakeHuggingFace
+from tests.huggingface_fakes import CONTENT_HOST, FakeHuggingFace
 
 ROOT = Path(__file__).resolve().parents[1]
 EXAMPLE_TOKEN = "hf_test_collector_read_token"
 UK_RELEASES = "policyengine/populace-uk-private"
+#: The release repos whose releases.json the daily check reads, in the order of
+#: ``HUGGINGFACE_DATASETS``.
+CHECKED_RELEASE_REPOS = [
+    "policyengine/populace-us",
+    UK_RELEASES,
+    "policyengine/populace-be-private",
+]
+#: A releases.json that lists no release, which the rules accept.
+EMPTY_RELEASES_RECORD = json.dumps(
+    {"schema_version": 1, "default": None, "releases": {}}
+).encode()
 
 
 def hub_with_every_dataset() -> FakeHuggingFace:
+    """Every dataset, each release repo holding a releases.json the rules accept."""
+
     hub = FakeHuggingFace(token=EXAMPLE_TOKEN)
     for dataset in HUGGINGFACE_DATASETS:
-        hub.add_dataset(dataset.name, private=not dataset.public)
+        files = (
+            {"releases.json": EMPTY_RELEASES_RECORD}
+            if dataset.purpose is DatasetPurpose.RELEASES
+            else None
+        )
+        hub.add_dataset(dataset.name, files, private=not dataset.public)
     return hub
+
+
+def dataset_information_requests(hub: FakeHuggingFace) -> list[str]:
+    """The path of each request the token check sends, one per dataset."""
+
+    information_paths = {
+        f"/api/datasets/{dataset.name}" for dataset in HUGGINGFACE_DATASETS
+    }
+    return sorted(
+        request.url.path
+        for request in hub.requests
+        if request.url.path in information_paths
+    )
 
 
 def run_main(
@@ -76,7 +108,7 @@ def test_every_dataset_answering_200_passes_the_token_check() -> None:
     assert summary["checked_datasets"] == [
         dataset.name for dataset in HUGGINGFACE_DATASETS
     ]
-    assert sorted(request.url.path for request in hub.requests) == sorted(
+    assert dataset_information_requests(hub) == sorted(
         f"/api/datasets/{dataset.name}" for dataset in HUGGINGFACE_DATASETS
     )
     assert all(
@@ -107,7 +139,7 @@ def test_a_dataset_answering_anything_but_200_fails_the_check(
     summary = log_entries[-1]
     assert summary["severity"] == "ERROR"
     assert summary["problems"] == 1
-    assert len(hub.requests) == len(HUGGINGFACE_DATASETS)
+    assert len(dataset_information_requests(hub)) == len(HUGGINGFACE_DATASETS)
 
 
 def test_an_unreachable_hugging_face_fails_the_check_for_every_dataset() -> None:
@@ -272,13 +304,49 @@ def test_with_every_dataset_switched_off_the_rules_are_never_loaded() -> None:
     assert all(request.url.path.count("/tree/") == 0 for request in hub.requests)
 
 
-def test_the_summary_says_the_releases_json_check_is_switched_off() -> None:
-    _, log_entries = run_main(hub_with_every_dataset())
+def test_the_summary_lists_each_release_repo_as_checked() -> None:
+    exit_code, log_entries = run_main(hub_with_every_dataset())
 
     summary = log_entries[-1]
-    assert summary["releases_record_checked"] == []
-    assert summary["releases_record_completed"] == []
-    assert "releases.json check is switched off" in summary["message"]
+    assert exit_code == 0
+    assert summary["releases_record_checked"] == CHECKED_RELEASE_REPOS
+    assert summary["releases_record_completed"] == CHECKED_RELEASE_REPOS
+    assert "switched off" not in summary["message"]
+
+
+def test_the_us_uk_and_be_release_repos_check_their_releases_json() -> None:
+    # The staging repos hold no releases.json, and the NZ release repo's
+    # release manifests have no artifacts map, so its check could not finish.
+    checked = [
+        dataset.name
+        for dataset in HUGGINGFACE_DATASETS
+        if dataset.checks_releases_record
+    ]
+
+    assert checked == CHECKED_RELEASE_REPOS
+
+
+def test_the_release_rules_are_a_runtime_dependency() -> None:
+    project = tomllib.loads((ROOT / "pyproject.toml").read_text())["project"]
+    lock = tomllib.loads((ROOT / "uv.lock").read_text())
+    (collector,) = [
+        package for package in lock["package"] if package["name"] == project["name"]
+    ]
+    locked_interface = [
+        package
+        for package in lock["package"]
+        if package["name"] == "microcosm-emitter-interface"
+    ]
+
+    assert any(
+        dependency.startswith("microcosm-emitter-interface>=")
+        for dependency in project["dependencies"]
+    )
+    # The image installs the locked runtime dependencies, not the dev group.
+    assert {"name": "microcosm-emitter-interface"} in collector["dependencies"]
+    assert [package["source"] for package in locked_interface] == [
+        {"registry": "https://pypi.org/simple"}
+    ]
 
 
 class StandInRecordError(Exception):
@@ -651,3 +719,170 @@ def test_every_listed_build_is_checked_after_one_that_was_not_compared() -> None
 
     assert [finding.code for finding in outcome.findings] == ["SHA256_MISMATCH"]
     assert outcome.releases_record_completed == ()
+
+
+# Files the build's checksum list records ----------------------------------------
+
+
+EXTRA_FILE = "consumer_export.json"
+EXTRA_LFS_FILE = "held_back_columns.bin"
+LISTED_FOLDER = "releases/release/build-1"
+
+
+def checksum_list(*rows: tuple[str, str], separator: str = "  ") -> bytes:
+    return "".join(f"{sha256}{separator}{name}\n" for sha256, name in rows).encode()
+
+
+def hub_with_unlisted_files(
+    checksum_list_content: bytes | None,
+) -> tuple[FakeHuggingFace, object]:
+    """A listed build whose folder holds two files its manifest doesn't list.
+
+    One of them is stored with LFS. ``checksum_list_content`` is the build's
+    ``sha256sums.txt``, or ``None`` for a build without one.
+    """
+
+    data = b"one published file"
+    manifest = {"artifacts": {"data": artifact("data.bin", digest(data))}}
+    files = {
+        "releases.json": b"{}",
+        LISTED_MANIFEST: json.dumps(manifest).encode(),
+        f"{LISTED_FOLDER}/data.bin": data,
+        f"{LISTED_FOLDER}/{EXTRA_FILE}": b'{"columns": []}',
+        f"{LISTED_FOLDER}/{EXTRA_LFS_FILE}": b"held back rows",
+    }
+    if checksum_list_content is not None:
+        files[f"{LISTED_FOLDER}/sha256sums.txt"] = checksum_list_content
+    hub, dataset = switched_on_hub(files)
+    hub.datasets[dataset.name].lfs_paths.add(f"{LISTED_FOLDER}/{EXTRA_LFS_FILE}")
+    return hub, dataset
+
+
+def run_with_listed_build(hub: FakeHuggingFace, dataset: object):
+    return run_all_checks(
+        reader_for(hub),
+        [dataset],
+        release_rules_loader=lambda: stand_in_release_rules(builds=LISTED_BUILD),
+    )
+
+
+#: Each file of the build, with its SHA-256, as Microcosm's publisher lists them.
+EVERY_FILE_RECORDED = (
+    (digest(b"one published file"), "data.bin"),
+    (digest(b'{"columns": []}'), EXTRA_FILE),
+    (digest(b"held back rows"), EXTRA_LFS_FILE),
+)
+
+
+@pytest.mark.parametrize(
+    "checksum_list_content",
+    [
+        checksum_list(*EVERY_FILE_RECORDED),
+        checksum_list(*EVERY_FILE_RECORDED, separator=" *"),
+        b"\n" + checksum_list(*EVERY_FILE_RECORDED).replace(b"\n", b"\n  \n")[:-1],
+    ],
+    ids=["two spaces", "a space and an asterisk", "blank rows, no final newline"],
+)
+def test_a_file_the_checksum_list_records_is_accepted(
+    checksum_list_content: bytes,
+) -> None:
+    hub, dataset = hub_with_unlisted_files(checksum_list_content)
+
+    outcome = run_with_listed_build(hub, dataset)
+
+    assert outcome.findings == []
+    assert outcome.releases_record_completed == (dataset.name,)
+    # The LFS file is compared by the SHA-256 Hugging Face records for it.
+    assert hub.requests_to(httpx.URL(CONTENT_HOST).host) == []
+
+
+def test_a_file_whose_checksum_list_digest_differs_is_reported() -> None:
+    hub, dataset = hub_with_unlisted_files(
+        checksum_list(
+            (digest(b"one published file"), "data.bin"),
+            (digest(b"what the list once recorded"), EXTRA_FILE),
+            (digest(b"held back rows"), EXTRA_LFS_FILE),
+        )
+    )
+
+    outcome = run_with_listed_build(hub, dataset)
+
+    assert [finding.code for finding in outcome.findings] == ["SHA256_MISMATCH"]
+    finding = outcome.findings[0]
+    assert f"{LISTED_FOLDER}/{EXTRA_FILE}" in finding.message
+    assert f"{LISTED_FOLDER}/sha256sums.txt" in finding.message
+    assert digest(b"what the list once recorded") in finding.message
+    assert outcome.releases_record_completed == (dataset.name,)
+
+
+@pytest.mark.parametrize(
+    "checksum_list_content",
+    [checksum_list((digest(b"held back rows"), EXTRA_LFS_FILE)), None],
+    ids=["a checksum list without it", "no checksum list"],
+)
+def test_a_file_in_neither_list_is_reported(
+    checksum_list_content: bytes | None,
+) -> None:
+    hub, dataset = hub_with_unlisted_files(checksum_list_content)
+
+    outcome = run_with_listed_build(hub, dataset)
+
+    expected_paths = [f"{LISTED_FOLDER}/{EXTRA_FILE}"]
+    if checksum_list_content is None:
+        expected_paths.append(f"{LISTED_FOLDER}/{EXTRA_LFS_FILE}")
+    assert [finding.code for finding in outcome.findings] == [
+        "FILE_NOT_IN_MANIFEST"
+    ] * len(expected_paths)
+    for finding, path in zip(outcome.findings, sorted(expected_paths), strict=True):
+        assert path in finding.message
+    assert outcome.releases_record_completed == (dataset.name,)
+
+
+EXTRA_FILE_SHA256 = digest(b'{"columns": []}')
+
+
+@pytest.mark.parametrize(
+    "checksum_list_content",
+    [
+        f"{EXTRA_FILE_SHA256.upper()}  {EXTRA_FILE}\n".encode(),
+        f"{EXTRA_FILE_SHA256} {EXTRA_FILE}\n".encode(),
+        f"{EXTRA_FILE_SHA256}\t{EXTRA_FILE}\n".encode(),
+        f"{EXTRA_FILE_SHA256[:-1]}  {EXTRA_FILE}\n".encode(),
+        f"{EXTRA_FILE_SHA256}  \n".encode(),
+        f"{EXTRA_FILE_SHA256}   {EXTRA_FILE}\n".encode(),
+        f"{EXTRA_FILE_SHA256}  build-1/{EXTRA_FILE}\n".encode(),
+        f"{EXTRA_FILE_SHA256}  build-1\\{EXTRA_FILE}\n".encode(),
+        f"{EXTRA_FILE_SHA256}  ..\n".encode(),
+        checksum_list((EXTRA_FILE_SHA256, EXTRA_FILE), (EXTRA_FILE_SHA256, EXTRA_FILE)),
+        b"\xff\xfe not text\n",
+    ],
+    ids=[
+        "uppercase digest",
+        "one space",
+        "a tab",
+        "short digest",
+        "no file name",
+        "a name starting with a space",
+        "a name in a subfolder",
+        "a name with a backslash",
+        "a name leaving the folder",
+        "a name listed twice",
+        "not UTF-8",
+    ],
+)
+def test_an_unreadable_checksum_list_is_reported(
+    checksum_list_content: bytes,
+) -> None:
+    hub, dataset = hub_with_unlisted_files(checksum_list_content)
+
+    outcome = run_with_listed_build(hub, dataset)
+
+    # The list vouches for nothing, so both files outside the manifest are
+    # reported, and the check still finishes: every file was compared.
+    assert [finding.code for finding in outcome.findings] == [
+        "CHECKSUM_LIST_UNREADABLE",
+        "FILE_NOT_IN_MANIFEST",
+        "FILE_NOT_IN_MANIFEST",
+    ]
+    assert f"{LISTED_FOLDER}/sha256sums.txt" in outcome.findings[0].message
+    assert outcome.releases_record_completed == (dataset.name,)
