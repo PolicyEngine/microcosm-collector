@@ -1,3 +1,10 @@
+## [0.37.0] - 2026-12-22
+
+### Added
+
+- `calibration-diagnostics` submissions accept a `verification_report` file (at most 4 MiB), Microcosm's verification report of the build. The tree handler stores it with the build's other original files only for a release build the report names, by its kind, schema version, country, release and build; any other report, and a staged build's, is left out, the tree is still built, and the result's `verification_report_left_out` says why. The release catch-up (`reconcile-calibration-trees --kind release`) adds the report copy to release builds it finds already stored, and the backfill's copy step applies the same check. `releases-record` submissions accept an optional `provenance.promotion` (`change`, `previous_current`, `withdrawn_build`, `verification_report_sha256`, `forced_reason`): the handler checks a withdrawal's build is listed as withdrawn, and stores the record of the submission accepted last at `calibration-tree-sources/<country>/promotions/<release>/<build>.json`. `@policyengine/calibration-tree` 0.1.10 adds the report to the copied files and the promotion records' reader (`readStoredPromotionRecord`) and the command the collector writes them with.
+
+
 ## [0.36.0] - 2026-12-19
 
 ### Added
