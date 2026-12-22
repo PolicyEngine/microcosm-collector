@@ -2067,11 +2067,15 @@ follows no redirect.
     copied files it declares;
   - a run manifest that declares a `staged_dataset` receipt instead leads,
     after the receipt's SHA-256 is checked, to the staged bundle the receipt
-    names in the country's release repo at its revision, with the
-    diagnostics' recorded SHA-256 checked;
-  - an entry whose repo is the release repo is a staged bundle,
+    names in the repo it names at its revision, with the diagnostics'
+    recorded SHA-256 checked. That repo must be the country's release repo or
+    its staging repo; a receipt naming any other repo makes the run
+    `unbuildable`;
+  - an entry whose repo is the release repo, or a staging repo entry whose
+    commit has no `runs/<id>/` folder, is a staged bundle in the entry's repo,
     `staged/<id>/calibration_diagnostics.json` or its single
-    `<dataset>.diagnostics.json`.
+    `<dataset>.diagnostics.json`. A staging repo entry with both folders is
+    read from its run folder.
   A staging build's tree is built from its diagnostics (and, from the
   staging repo, its build and release manifests) only, as the tree worker
   builds a staged bundle's.
@@ -2484,6 +2488,25 @@ Python. Without `--kind` it covers both kinds, or only releases for BE.
   the old parts stay stored. If the files return to a state that already has a
   stored tree, that tree comes back as it was. A file only the stored tree has
   does not count.
+- **Staged bundles.** The staging repo's `staged/<id>/` folders are staged
+  bundles, and every one is covered: `JOB_COVERS_RUNS_FROM` applies to run
+  folders only. Each bundle's `staged_manifest.json` and
+  `verification_report.json` are copied with the runs' files, in the same
+  batches of ten (a bundle counts as one), to
+  `staging-run-files/<country>/staged/<run ID>/<SHA-256>.gz`. The index keeps
+  each bundle's record in `stagedBundles`, apart from a run of the same ID:
+  the folder's last commit and its date (`stagedAt`, from one `last_commits`
+  request for `staged/`, made only when there are bundles), and a summary of
+  the two files. The summary gives the report's `verdict`,
+  `releaseCandidate`, `release`, `build`, each group's `mode` and `blocking`
+  checks, and the staged manifest's `expiresAt`, with a `problem` that says
+  why a file can't be read as the summary needs. A bundle staged before
+  verification reports existed has no report, and its report fields are null
+  without a problem. A bundle whose ID has no `runs/<id>/` folder has a tree
+  of its own, labelled with its ID and built from its diagnostics alone; one
+  that has a run folder shares the run's tree, and its files are only copied.
+  A bundle Hugging Face gives no last commit for is an incomplete `error`, and
+  a bundle whose folder has gone is marked removed.
 - A build whose folder (`releases/<release>/<build>` or `staged/<run>`) a
   `queued` or `processing` `calibration-diagnostics` submission holds is
   `submission_in_progress`: the submission builds it. A submission that
@@ -2541,8 +2564,10 @@ in `outcomes`, and a step that failed and may be tried again makes
 run's document also has `run_files`, what became of its copies (`copied`,
 `unchanged`, `would_copy`, `deferred` or `error`, the last two leaving the run
 incomplete), `copied_run_files` and `run_files_reason`, and the summary's
-`run_files` counts those results. `replaced_build_artifact_id` names the stored
-tree a new one replaced.
+`run_files` counts those results. A staged bundle's document has the same for
+its two files in `staged_bundle_files`, `copied_staged_bundle_files` and
+`staged_bundle_files_reason`, counted in the summary's `staged_bundle_files`.
+`replaced_build_artifact_id` names the stored tree a new one replaced.
 
 Each build's outcome:
 

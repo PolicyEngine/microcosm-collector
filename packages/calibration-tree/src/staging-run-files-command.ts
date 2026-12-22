@@ -8,9 +8,9 @@
 //
 // `read` prints the country's index, an empty one while the store has none.
 // `publish` stores the request's files and then replaces the index, only if it
-// is still the version read, and prints how many files each run uploaded and
-// kept. A file whose digest the run's record already holds is not stored again,
-// and earlier versions stay. `tree-sources` prints the source files a stored
+// is still the version read, and prints how many files each run and each
+// staged bundle uploaded and kept. A file whose digest the run's or bundle's
+// record already holds is not stored again, and earlier versions stay. `tree-sources` prints the source files a stored
 // tree records, so the job can tell whether a run's files have changed since.
 // Each prints one JSON line and exits 0. The other exit codes:
 //
@@ -46,14 +46,18 @@ import {
   validateStagingRunConsistency,
 } from "./staging-contract";
 import {
+  isStagedBundleFileName,
   isStagingRunFileName,
   readStagingRunFile,
   readStagingRunFilesIndex,
   STAGING_RUN_ID,
   STAGING_RUN_TREE_OUTCOMES,
+  stagedBundleFilePath,
+  stagedBundleSummary,
   stagingJsonObjectOrNull,
   stagingRunFilePath,
   stagingRunFilesIndexPath,
+  type StagedBundleFileName,
   type StagingRunFileName,
   type StagingRunFileRecord,
   type StagingRunFilesIndex,
@@ -68,6 +72,8 @@ export const STAGING_RUN_FILES_EXIT_STORE_ERROR = 3;
 const IMMUTABLE_CACHE_SECONDS = 31_536_000;
 const INDEX_CACHE_SECONDS = 60;
 const HF_COMMIT = /^[0-9a-f]{40}$/;
+// A commit date as the collector sends it: a UTC time to the millisecond.
+const STAGED_AT = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/;
 
 /** The request could not be followed; nothing was stored. */
 export class StagingRunFilesRequestError extends Error {}
@@ -91,6 +97,24 @@ export interface StagingRunFilesPublicationRun {
   omittedFiles: StagingRunFileName[];
 }
 
+export interface StagingRunFilesPublicationBundleFile {
+  name: StagedBundleFileName;
+  /** The downloaded file on disk. */
+  file: string;
+  hfBlobId: string;
+}
+
+export interface StagingRunFilesPublicationBundle {
+  runId: string;
+  /** The bundle folder's last commit. */
+  hfCommitSha: string;
+  /** The date of that commit. */
+  stagedAt: string;
+  folderFingerprint: string;
+  files: StagingRunFilesPublicationBundleFile[];
+  omittedFiles: StagedBundleFileName[];
+}
+
 export interface StagingRunFilesTreeCheck {
   runId: string;
   folderFingerprint: string;
@@ -108,6 +132,11 @@ export interface StagingRunFilesPublication {
   treeChecks: StagingRunFilesTreeCheck[];
   /** Runs whose folders the job no longer finds on Hugging Face. */
   removedRunIds: string[];
+  stagedBundles: StagingRunFilesPublicationBundle[];
+  /** Tree checks for staged bundles, apart from a run's of the same ID. */
+  stagedBundleTreeChecks: StagingRunFilesTreeCheck[];
+  /** Staged bundles whose folders the job no longer finds on Hugging Face. */
+  removedStagedBundleIds: string[];
 }
 
 type JsonRecord = Record<string, unknown>;
@@ -169,6 +198,47 @@ function publicationRun(value: unknown): StagingRunFilesPublicationRun {
   return { ...runIdentity(run, "A run"), indexRow: run.indexRow ?? null, files, omittedFiles };
 }
 
+function publicationBundleFile(value: unknown): StagingRunFilesPublicationBundleFile {
+  const file = requestObject(value, "A staged bundle file");
+  const name = file.name;
+  if (!isStagedBundleFileName(name)) {
+    throw new StagingRunFilesRequestError(`${String(name)} is not a copied staged bundle file.`);
+  }
+  return {
+    name,
+    file: requestString(file, "file", "A staged bundle file"),
+    hfBlobId: requestString(file, "hfBlobId", "A staged bundle file"),
+  };
+}
+
+function publicationBundle(value: unknown): StagingRunFilesPublicationBundle {
+  const bundle = requestObject(value, "A staged bundle");
+  const files = requestList(bundle, "files").map(publicationBundleFile);
+  if (new Set(files.map((file) => file.name)).size !== files.length) {
+    throw new StagingRunFilesRequestError("A staged bundle names a file twice.");
+  }
+  const omittedFiles = (bundle.omittedFiles ?? []) as unknown;
+  if (!Array.isArray(omittedFiles) || !omittedFiles.every(isStagedBundleFileName)) {
+    throw new StagingRunFilesRequestError("A staged bundle's omittedFiles must name copied staged bundle files.");
+  }
+  const hfCommitSha = requestString(bundle, "hfCommitSha", "A staged bundle");
+  if (!HF_COMMIT.test(hfCommitSha)) throw new StagingRunFilesRequestError("A staged bundle's hfCommitSha is not a commit.");
+  const stagedAt = requestString(bundle, "stagedAt", "A staged bundle");
+  if (!STAGED_AT.test(stagedAt) || Number.isNaN(Date.parse(stagedAt))) {
+    throw new StagingRunFilesRequestError("A staged bundle's stagedAt is not a UTC time.");
+  }
+  return { ...runIdentity(bundle, "A staged bundle"), hfCommitSha, stagedAt, files, omittedFiles };
+}
+
+function runIds(request: JsonRecord, field: string): string[] {
+  return (request[field] === undefined ? [] : requestList(request, field)).map((runId) => {
+    if (typeof runId !== "string" || !STAGING_RUN_ID.test(runId)) {
+      throw new StagingRunFilesRequestError(`${field} must hold run IDs.`);
+    }
+    return runId;
+  });
+}
+
 function publicationTreeCheck(value: unknown): StagingRunFilesTreeCheck {
   const check = requestObject(value, "A tree check");
   const buildArtifactId = check.buildArtifactId ?? null;
@@ -211,12 +281,14 @@ export function parseStagingRunFilesPublication(value: unknown): StagingRunFiles
     hfCommitSha,
     runs: requestList(request, "runs").map(publicationRun),
     treeChecks: requestList(request, "treeChecks").map(publicationTreeCheck),
-    removedRunIds: (request.removedRunIds === undefined ? [] : requestList(request, "removedRunIds")).map((runId) => {
-      if (typeof runId !== "string" || !STAGING_RUN_ID.test(runId)) {
-        throw new StagingRunFilesRequestError("removedRunIds must hold run IDs.");
-      }
-      return runId;
-    }),
+    removedRunIds: runIds(request, "removedRunIds"),
+    stagedBundles: (request.stagedBundles === undefined ? [] : requestList(request, "stagedBundles")).map(
+      publicationBundle,
+    ),
+    stagedBundleTreeChecks: (
+      request.stagedBundleTreeChecks === undefined ? [] : requestList(request, "stagedBundleTreeChecks")
+    ).map(publicationTreeCheck),
+    removedStagedBundleIds: runIds(request, "removedStagedBundleIds"),
   };
 }
 
@@ -272,11 +344,74 @@ function describedRun(
 
 export interface StagingRunFilesPublicationResult {
   runs: Record<string, { uploaded: number; kept: number }>;
+  stagedBundles: Record<string, { uploaded: number; kept: number }>;
 }
 
 const DEFAULT_CLIENT: CalibrationTreeBlobClient = { get, put };
 
-/** Stores the request's run files, then replaces the country's index. */
+// Stores each file whose digest the previous record doesn't hold, and returns
+// the files' bytes and records and how many were uploaded and kept.
+async function storedFiles<Name extends string>(options: {
+  files: { name: Name; file: string; hfBlobId: string }[];
+  previous: Partial<Record<Name, StagingRunFileRecord>> | undefined;
+  pathFor: (sha256: string) => string;
+  token: string;
+  client: CalibrationTreeBlobClient;
+}): Promise<{
+  contents: Map<Name, Uint8Array>;
+  records: Partial<Record<Name, StagingRunFileRecord>>;
+  uploaded: number;
+  kept: number;
+}> {
+  const { token, client } = options;
+  const contents = new Map<Name, Uint8Array>();
+  const records: Partial<Record<Name, StagingRunFileRecord>> = {};
+  let uploaded = 0;
+  let kept = 0;
+  for (const file of options.files) {
+    const bytes = new Uint8Array(readFileSync(file.file));
+    contents.set(file.name, bytes);
+    const sha256 = createHash("sha256").update(bytes).digest("hex");
+    const existing = options.previous?.[file.name];
+    if (existing?.sha256 === sha256) {
+      records[file.name] = { ...existing, hfBlobId: file.hfBlobId };
+      kept += 1;
+      continue;
+    }
+    const path = options.pathFor(sha256);
+    const compressed = gzipSync(bytes);
+    // The path holds the digest, so writing it again stores the same bytes.
+    await client.put(path, Buffer.from(compressed), {
+      access: "private",
+      token,
+      addRandomSuffix: false,
+      allowOverwrite: true,
+      contentType: "application/gzip",
+      cacheControlMaxAge: IMMUTABLE_CACHE_SECONDS,
+    });
+    await readStagingRunFile({ record: { path, sha256 }, token, consistent: true, client });
+    records[file.name] = {
+      path,
+      sha256,
+      rawBytes: bytes.byteLength,
+      gzipBytes: compressed.byteLength,
+      hfBlobId: file.hfBlobId,
+    };
+    uploaded += 1;
+  }
+  return { contents, records, uploaded, kept };
+}
+
+function storedTreeCheck(check: StagingRunFilesTreeCheck): StagingRunTreeCheck {
+  return {
+    folderFingerprint: check.folderFingerprint,
+    buildArtifactId: check.buildArtifactId,
+    ...(check.outcome ? { outcome: check.outcome, reason: check.reason } : {}),
+    ...(check.sourceFileConflicts.length ? { sourceFileConflicts: check.sourceFileConflicts } : {}),
+  };
+}
+
+/** Stores the request's run and staged bundle files, then replaces the country's index. */
 export async function publishStagingRunFiles(options: {
   request: StagingRunFilesPublication;
   token: string;
@@ -291,74 +426,72 @@ export async function publishStagingRunFiles(options: {
   }
   if (stored.etag !== null && isWeakEtag(stored.etag)) throw new Error(CALIBRATION_TREE_WEAK_ETAG_MESSAGE);
   const copiedAt = now().toISOString();
+  const runs = { ...stored.index.runs };
+  const stagedBundles = { ...(stored.index.stagedBundles ?? {}) };
   const index: StagingRunFilesIndex = {
     ...stored.index,
     hfRepo: request.hfRepo,
     updatedAt: copiedAt,
-    runs: { ...stored.index.runs },
+    runs,
+    stagedBundles,
   };
-  const result: StagingRunFilesPublicationResult = { runs: {} };
+  const result: StagingRunFilesPublicationResult = { runs: {}, stagedBundles: {} };
   for (const run of request.runs) {
-    const previous = Object.hasOwn(index.runs, run.runId) ? index.runs[run.runId] : null;
-    const contents = new Map<StagingRunFileName, Uint8Array>();
-    const files: Partial<Record<StagingRunFileName, StagingRunFileRecord>> = {};
-    let uploaded = 0;
-    let kept = 0;
-    for (const file of run.files) {
-      const bytes = new Uint8Array(readFileSync(file.file));
-      contents.set(file.name, bytes);
-      const sha256 = createHash("sha256").update(bytes).digest("hex");
-      const existing = previous?.files[file.name];
-      if (existing?.sha256 === sha256) {
-        files[file.name] = { ...existing, hfBlobId: file.hfBlobId };
-        kept += 1;
-        continue;
-      }
-      const path = stagingRunFilePath(country, run.runId, sha256);
-      const compressed = gzipSync(bytes);
-      // The path holds the digest, so writing it again stores the same bytes.
-      await client.put(path, Buffer.from(compressed), {
-        access: "private",
-        token,
-        addRandomSuffix: false,
-        allowOverwrite: true,
-        contentType: "application/gzip",
-        cacheControlMaxAge: IMMUTABLE_CACHE_SECONDS,
-      });
-      await readStagingRunFile({ record: { path, sha256 }, token, consistent: true, client });
-      files[file.name] = {
-        path,
-        sha256,
-        rawBytes: bytes.byteLength,
-        gzipBytes: compressed.byteLength,
-        hfBlobId: file.hfBlobId,
-      };
-      uploaded += 1;
-    }
-    index.runs[run.runId] = {
+    const previous = Object.hasOwn(runs, run.runId) ? runs[run.runId] : null;
+    const { contents, records, uploaded, kept } = await storedFiles({
+      files: run.files,
+      previous: previous?.files,
+      pathFor: (sha256) => stagingRunFilePath(country, run.runId, sha256),
+      token,
+      client,
+    });
+    runs[run.runId] = {
       runId: run.runId,
       hfCommitSha: request.hfCommitSha,
       copiedAt,
       folderFingerprint: run.folderFingerprint,
       ...describedRun(run.runId, contents, run.indexRow),
-      files,
+      files: records,
       ...(run.omittedFiles.length ? { omittedFiles: run.omittedFiles } : {}),
       treeCheck: previous?.treeCheck ?? null,
     };
     result.runs[run.runId] = { uploaded, kept };
   }
-  for (const check of request.treeChecks) {
-    if (!Object.hasOwn(index.runs, check.runId)) continue;
-    const treeCheck: StagingRunTreeCheck = {
-      folderFingerprint: check.folderFingerprint,
-      buildArtifactId: check.buildArtifactId,
-      ...(check.outcome ? { outcome: check.outcome, reason: check.reason } : {}),
-      ...(check.sourceFileConflicts.length ? { sourceFileConflicts: check.sourceFileConflicts } : {}),
+  for (const bundle of request.stagedBundles) {
+    const previous = Object.hasOwn(stagedBundles, bundle.runId) ? stagedBundles[bundle.runId] : null;
+    const { contents, records, uploaded, kept } = await storedFiles({
+      files: bundle.files,
+      previous: previous?.files,
+      pathFor: (sha256) => stagedBundleFilePath(country, bundle.runId, sha256),
+      token,
+      client,
+    });
+    stagedBundles[bundle.runId] = {
+      runId: bundle.runId,
+      hfCommitSha: bundle.hfCommitSha,
+      stagedAt: bundle.stagedAt,
+      copiedAt,
+      folderFingerprint: bundle.folderFingerprint,
+      ...stagedBundleSummary(bundle.runId, contents, bundle.omittedFiles),
+      files: records,
+      ...(bundle.omittedFiles.length ? { omittedFiles: bundle.omittedFiles } : {}),
+      treeCheck: previous?.treeCheck ?? null,
     };
-    index.runs[check.runId] = { ...index.runs[check.runId], treeCheck };
+    result.stagedBundles[bundle.runId] = { uploaded, kept };
+  }
+  for (const check of request.treeChecks) {
+    if (Object.hasOwn(runs, check.runId)) runs[check.runId] = { ...runs[check.runId], treeCheck: storedTreeCheck(check) };
+  }
+  for (const check of request.stagedBundleTreeChecks) {
+    if (Object.hasOwn(stagedBundles, check.runId)) {
+      stagedBundles[check.runId] = { ...stagedBundles[check.runId], treeCheck: storedTreeCheck(check) };
+    }
   }
   for (const runId of request.removedRunIds) {
-    if (Object.hasOwn(index.runs, runId)) index.runs[runId] = { ...index.runs[runId], removedAt: copiedAt };
+    if (Object.hasOwn(runs, runId)) runs[runId] = { ...runs[runId], removedAt: copiedAt };
+  }
+  for (const runId of request.removedStagedBundleIds) {
+    if (Object.hasOwn(stagedBundles, runId)) stagedBundles[runId] = { ...stagedBundles[runId], removedAt: copiedAt };
   }
   await client.put(stagingRunFilesIndexPath(country), JSON.stringify(index), {
     access: "private",

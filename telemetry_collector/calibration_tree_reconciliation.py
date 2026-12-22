@@ -73,6 +73,22 @@ Python:
   from the listing is marked removed, and readers leave it out until the folder
   returns.
 
+  The staging repo's ``staged/<id>/`` folders are staged bundles, every one
+  covered: ``JOB_COVERS_RUNS_FROM`` applies to run folders only. Each bundle's
+  ``staged_manifest.json`` and ``verification_report.json`` are copied with
+  the runs' files, in the same batches, a bundle counting as one toward a
+  batch, and its outcome says what became of them in ``staged_bundle_files``.
+  The index records each bundle's summary of the two, apart from a run of the
+  same ID. A bundle's time is its folder's last commit date, from one
+  ``last_commits`` request for ``staged/`` made only when there are bundles; a
+  bundle Hugging Face gives no last commit for is an incomplete ``error``. A
+  bundle whose ID has no ``runs/<id>/`` folder has a tree of its own, labelled
+  with its ID and built from its diagnostics alone; one that has a run folder
+  shares the run's tree, and its files are only copied. A bundle with an ID the
+  tree worker doesn't take is ``unbuildable``. Its settled tree result is kept
+  in its own record, so it is looked at again only when its folder changes, and
+  a bundle whose folder is gone is marked removed.
+
 A build whose folder (``releases/<release>/<build>`` or ``staged/<run>``) a
 ``queued`` or ``processing`` ``calibration-diagnostics`` submission holds is
 ``submission_in_progress``: the submission builds it. A submission that
@@ -299,6 +315,12 @@ class ReconcileOutcome:
     #: How many of the run's files were stored anew.
     copied_run_files: int | None = None
     run_files_reason: str | None = None
+    #: What became of the copied files of the staged bundle with this ID
+    #: (``staged/<id>/``), whether the tree is the bundle's or its run's.
+    staged_bundle_files: RunFilesOutcome | None = None
+    #: How many of the bundle's files were stored anew.
+    copied_staged_bundle_files: int | None = None
+    staged_bundle_files_reason: str | None = None
     #: A later run should try it again.
     incomplete: bool = False
 
@@ -442,6 +464,18 @@ def _described(error: BaseException) -> str:
     return shortened_message(f"{type(error).__name__}: {error}")
 
 
+def _removed(
+    records: Mapping[str, Mapping[str, Any]], folders: Mapping[str, Any]
+) -> list[str]:
+    """The copied runs or bundles whose folders are gone, not yet marked so."""
+
+    return sorted(
+        run_id
+        for run_id, record in records.items()
+        if run_id not in folders and not record.get("removedAt")
+    )
+
+
 @dataclass(frozen=True)
 class _Planned:
     """A build to build, with what its outcome reports."""
@@ -455,6 +489,9 @@ class _Planned:
     stored_build: Mapping[str, Any] | None = None
     #: The state of a staging run's folder this plan was made from.
     folder_fingerprint: str | None = None
+    #: The build is a staged bundle's (``staged/<id>/``), whose tree result is
+    #: kept in the bundle's record, apart from a run's of the same ID.
+    staged_bundle: bool = False
 
 
 @dataclass
@@ -469,6 +506,18 @@ class _StagingRun:
     progress: Mapping[str, Any] | None = None
     progress_read: bool = False
     structured: bool = False
+
+
+@dataclass(frozen=True)
+class _StagedBundle:
+    """One ``staged/<id>/`` folder of the staging repo, with its last commit."""
+
+    run_id: str
+    folder: staging_run_files.RunFolder
+    #: The commit that last changed the folder, and its date as the tree
+    #: package writes a time.
+    commit: str
+    staged_at: str
 
 
 @dataclass(frozen=True)
@@ -500,10 +549,16 @@ class _Reconciliation:
     listings: Listings = field(init=False)
     #: What became of each staging run's files in this execution.
     run_copies: dict[str, _RunCopy] = field(default_factory=dict)
+    #: What became of each staged bundle's files in this execution.
+    bundle_copies: dict[str, _RunCopy] = field(default_factory=dict)
     #: The settled tree results to record in the runs' copies.
     tree_checks: list[dict[str, Any]] = field(default_factory=list)
+    #: The settled tree results to record in the staged bundles' copies.
+    bundle_tree_checks: list[dict[str, Any]] = field(default_factory=list)
     #: Copied runs whose folders are gone from the staging repo.
     removed_run_ids: list[str] = field(default_factory=list)
+    #: Copied staged bundles whose folders are gone from the staging repo.
+    removed_bundle_ids: list[str] = field(default_factory=list)
     staging_commit: str | None = None
 
     def __post_init__(self) -> None:
@@ -548,34 +603,55 @@ class _Reconciliation:
             yield from self.record_tree_checks()
 
     def with_run_files(self, outcome: ReconcileOutcome) -> ReconcileOutcome:
-        """``outcome`` with what became of its run's copied files."""
+        """``outcome`` with what became of its run's and its staged bundle's
+        copied files."""
 
-        copy = (
-            self.run_copies.get(outcome.source_id)
-            if outcome.kind == "staging" and outcome.source_id is not None
-            else None
-        )
-        if copy is None:
+        if outcome.kind != "staging" or outcome.source_id is None:
             return outcome
+        run_copy = self.run_copies.get(outcome.source_id)
+        bundle_copy = self.bundle_copies.get(outcome.source_id)
+        changes: dict[str, Any] = {}
+        if run_copy is not None:
+            changes.update(
+                run_files=run_copy.outcome,
+                copied_run_files=run_copy.files,
+                run_files_reason=run_copy.reason,
+            )
+        if bundle_copy is not None:
+            changes.update(
+                staged_bundle_files=bundle_copy.outcome,
+                copied_staged_bundle_files=bundle_copy.files,
+                staged_bundle_files_reason=bundle_copy.reason,
+            )
+        if not changes:
+            return outcome
+        copies = (copy for copy in (run_copy, bundle_copy) if copy is not None)
         return replace(
             outcome,
-            run_files=copy.outcome,
-            copied_run_files=copy.files,
-            run_files_reason=copy.reason,
-            incomplete=outcome.incomplete or copy.incomplete,
+            **changes,
+            incomplete=outcome.incomplete or any(copy.incomplete for copy in copies),
         )
 
     def record_tree_checks(self) -> Iterator[ReconcileOutcome]:
         """Keep this execution's settled tree results in the runs' copies."""
 
-        if self.dry_run or not (self.tree_checks or self.removed_run_ids):
+        if self.dry_run or not (
+            self.tree_checks
+            or self.removed_run_ids
+            or self.bundle_tree_checks
+            or self.removed_bundle_ids
+        ):
             return
         repo = STAGING_REPOS[self.country]
         try:
             with TemporaryDirectory(prefix="staging-run-files-") as directory:
                 staging_run_files.publish(
                     self.commands,
-                    self.run_files_request(repo, [], self.tree_checks),
+                    self.run_files_request(
+                        repo,
+                        tree_checks=self.tree_checks,
+                        bundle_tree_checks=self.bundle_tree_checks,
+                    ),
                     Path(directory),
                 )
         except Exception as error:
@@ -590,21 +666,33 @@ class _Reconciliation:
             )
             return
         self.tree_checks.clear()
+        self.bundle_tree_checks.clear()
         self.removed_run_ids = []
+        self.removed_bundle_ids = []
 
     def run_files_request(
         self,
         repo: str,
-        runs: Sequence[Mapping[str, Any]],
-        tree_checks: Sequence[Mapping[str, Any]],
+        *,
+        runs: Sequence[Mapping[str, Any]] = (),
+        bundles: Sequence[Mapping[str, Any]] = (),
+        tree_checks: Sequence[Mapping[str, Any]] = (),
+        bundle_tree_checks: Sequence[Mapping[str, Any]] = (),
     ) -> dict[str, Any]:
+        """A publication request: a batch of copies, or, with neither runs nor
+        bundles, the settled tree results and the folders found removed."""
+
+        copies = bool(runs or bundles)
         return {
             "country": self.country,
             "hfRepo": repo,
             "hfCommitSha": self.staging_commit,
             "runs": list(runs),
             "treeChecks": list(tree_checks),
-            "removedRunIds": [] if runs else self.removed_run_ids,
+            "removedRunIds": [] if copies else self.removed_run_ids,
+            "stagedBundles": list(bundles),
+            "stagedBundleTreeChecks": list(bundle_tree_checks),
+            "removedStagedBundleIds": [] if copies else self.removed_bundle_ids,
         }
 
     # Releases ----------------------------------------------------------------
@@ -776,9 +864,9 @@ class _Reconciliation:
     def staging_plan(
         self, stored: Mapping[str, Mapping[str, Any]]
     ) -> list[ReconcileOutcome | _Planned]:
-        """Copy every run's changed files, then give each run's final outcome
-        and the plans of the trees to look at, the newest first, as the
-        staging readers order runs."""
+        """Copy every run's and staged bundle's changed files, then give each
+        run's and bundle's final outcome and the plans of the trees to look at,
+        the newest first, as the staging readers order runs."""
 
         repo = STAGING_REPOS[self.country]
         try:
@@ -796,9 +884,7 @@ class _Reconciliation:
             ]
         self.staging_commit = head
         try:
-            copied_runs = staging_run_files.read_copied_runs(
-                self.commands, self.country
-            )
+            copied = staging_run_files.read_copied_files(self.commands, self.country)
         except Exception as error:
             return [
                 self.outcome(
@@ -813,12 +899,11 @@ class _Reconciliation:
                     incomplete=True,
                 )
             ]
+        copied_runs = copied.runs
         folders = staging_run_files.run_folders(listed)
-        self.removed_run_ids = sorted(
-            run_id
-            for run_id, record in copied_runs.items()
-            if run_id not in folders and not record.get("removedAt")
-        )
+        bundle_folders = staging_run_files.staged_bundle_folders(listed)
+        self.removed_run_ids = _removed(copied_runs, folders)
+        self.removed_bundle_ids = _removed(copied.staged_bundles, bundle_folders)
         # A schema-1 runs.json makes a folder without a run manifest a run,
         # and only such a folder needs it.
         index: dict[str, Mapping[str, Any]] | None = None
@@ -909,12 +994,23 @@ class _Reconciliation:
             for run_id in sorted(older_run_ids)
         )
         runs = [run for run in runs if run.run_id not in older_run_ids]
-        self.copy_run_files(repo, head, runs, copied_runs)
+        bundles, bundle_outcomes = self.staged_bundles(
+            repo, head, bundle_folders, folders
+        )
+        finished.extend(bundle_outcomes)
+        self.copy_run_files(
+            repo, head, runs, copied_runs, bundles, copied.staged_bundles
+        )
         planned: list[_Planned] = []
         for run in runs:
             build = stored.get(run.run_id)
             settled = self.settled_outcome(
-                repo, head, run, build, copied_runs.get(run.run_id)
+                repo,
+                head,
+                run.run_id,
+                run.folder.fingerprint,
+                build,
+                copied_runs.get(run.run_id),
             )
             if settled is not None:
                 finished.append(settled)
@@ -931,8 +1027,160 @@ class _Reconciliation:
                     build.get("buildArtifactId") if build else None,
                     result,
                 )
+        for bundle in bundles:
+            # A bundle with a run folder of the same ID has its run's tree.
+            if bundle.run_id in folders:
+                continue
+            build = stored.get(bundle.run_id)
+            settled = self.settled_outcome(
+                repo,
+                head,
+                bundle.run_id,
+                bundle.folder.fingerprint,
+                build,
+                copied.staged_bundles.get(bundle.run_id),
+            )
+            if settled is not None:
+                finished.append(settled)
+                continue
+            bundle_plan = self.staged_bundle(repo, head, bundle, build)
+            if isinstance(bundle_plan, _Planned):
+                planned.append(bundle_plan)
+            else:
+                finished.append(bundle_plan)
         planned.sort(key=lambda planned_build: planned_build.order, reverse=True)
         return [*finished, *planned]
+
+    def staged_bundles(
+        self,
+        repo: str,
+        head: str,
+        bundle_folders: Mapping[str, staging_run_files.RunFolder],
+        run_folders: Mapping[str, staging_run_files.RunFolder],
+    ) -> tuple[list[_StagedBundle], list[ReconcileOutcome]]:
+        """The staging repo's staged bundles with their last commits, and the
+        outcomes of those that can't be copied or built.
+
+        Every bundle is covered, whenever it was staged. The last commits come
+        from one listing of ``staged``, made only when there is a bundle.
+        """
+
+        outcomes: list[ReconcileOutcome] = []
+        usable: dict[str, staging_run_files.RunFolder] = {}
+        for run_id, folder in sorted(bundle_folders.items()):
+            if SAFE_IDENTIFIER.fullmatch(run_id) is None or run_id == "latest":
+                # A run folder of the same ID is reported already.
+                if run_id not in run_folders:
+                    outcomes.append(
+                        self.outcome(
+                            "staging",
+                            "unbuildable",
+                            source_id=run_id,
+                            hf_repo=repo,
+                            hf_commit=head,
+                            reason=(
+                                f"Bundle folder {run_id} is not a run ID the tree "
+                                "worker takes."
+                            ),
+                        )
+                    )
+                continue
+            usable[run_id] = folder
+        if not usable:
+            return [], outcomes
+        try:
+            last_commits = self.reader.last_commits(repo, "staged", head)
+        except Exception as error:
+            outcomes.append(
+                self.outcome(
+                    "staging",
+                    "error",
+                    hf_repo=repo,
+                    hf_commit=head,
+                    reason=(
+                        "The staged bundles' last commits could not be read: "
+                        f"{_described(error)}"
+                    ),
+                    incomplete=True,
+                )
+            )
+            return [], outcomes
+        bundles: list[_StagedBundle] = []
+        for run_id, folder in usable.items():
+            last_commit = last_commits.get(f"staged/{run_id}")
+            staged_at = (
+                None if last_commit is None else publication_time(last_commit.date)
+            )
+            if last_commit is None or staged_at is None:
+                reason = f"Hugging Face listed no last commit for staged/{run_id}."
+                self.bundle_copies[run_id] = _RunCopy(
+                    "error", reason=reason, incomplete=True
+                )
+                if run_id not in run_folders:
+                    outcomes.append(
+                        self.outcome(
+                            "staging",
+                            "error",
+                            source_id=run_id,
+                            hf_repo=repo,
+                            hf_commit=head,
+                            reason=reason,
+                            incomplete=True,
+                        )
+                    )
+                continue
+            bundles.append(_StagedBundle(run_id, folder, last_commit.commit, staged_at))
+        return bundles, outcomes
+
+    def staged_bundle(
+        self,
+        repo: str,
+        head: str,
+        bundle: _StagedBundle,
+        build: Mapping[str, Any] | None,
+    ) -> ReconcileOutcome | _Planned:
+        """The plan of a staged bundle's tree, built from its diagnostics alone,
+        or why it has none."""
+
+        run_id = bundle.run_id
+        folder = f"staged/{run_id}"
+        reported = {"source_id": run_id, "hf_repo": repo, "hf_commit": head}
+        try:
+            in_progress = self.submissions.in_progress(self.country, folder)
+        except Exception as error:
+            return self.outcome(
+                "staging",
+                "error",
+                reason=_described(error),
+                incomplete=True,
+                **reported,
+            )
+        if in_progress:
+            return self.outcome(
+                "staging",
+                "submission_in_progress",
+                reason=f"A submission of {folder} is still being processed.",
+                **reported,
+            )
+        return _Planned(
+            entry=ProductionEntry(
+                country=self.country,
+                kind="staging",
+                # No production build ID: the store gives the build its own.
+                build_artifact_id="",
+                source_id=run_id,
+                label=run_id,
+                release_directory=None,
+                hf_repo=repo,
+                hf_commit=head,
+                created_at=bundle.staged_at,
+                make_latest=False,
+            ),
+            order=(_instant(bundle.staged_at).timestamp(), run_id),
+            stored_build=build,
+            folder_fingerprint=bundle.folder.fingerprint,
+            staged_bundle=True,
+        )
 
     def runs_left_to_the_backfill(
         self,
@@ -964,29 +1212,23 @@ class _Reconciliation:
         head: str,
         runs: Sequence[_StagingRun],
         copied_runs: Mapping[str, Mapping[str, Any]],
+        bundles: Sequence[_StagedBundle] = (),
+        copied_bundles: Mapping[str, Mapping[str, Any]] | None = None,
     ) -> None:
-        """Store the copied files of each run whose folder changed."""
+        """Store the copied files of each run, and the staged manifest and
+        verification report of each staged bundle, whose folder changed, in
+        batches of ``RUN_FILE_BATCH_SIZE``, a run or a bundle counting as one.
+        No batch starts after the time limit."""
 
-        changed: list[_StagingRun] = []
-        for run in runs:
-            record = copied_runs.get(run.run_id)
-            if (
-                record
-                and not record.get("removedAt")
-                and record.get("folderFingerprint") == run.folder.fingerprint
-            ):
-                self.run_copies[run.run_id] = _RunCopy("unchanged")
-            elif self.dry_run:
-                self.run_copies[run.run_id] = _RunCopy(
-                    "would_copy", files=len(run.folder.copied_files)
-                )
-            else:
-                changed.append(run)
+        changed = [
+            *self.changed_folders(runs, copied_runs, self.run_copies),
+            *self.changed_folders(bundles, copied_bundles or {}, self.bundle_copies),
+        ]
         batch_size = staging_run_files.RUN_FILE_BATCH_SIZE
         for start in range(0, len(changed), batch_size):
             if self.clock() - self.started >= self.time_limit_seconds:
-                for run in changed[start:]:
-                    self.run_copies[run.run_id] = _RunCopy(
+                for item in changed[start:]:
+                    self.copies_of(item)[item.run_id] = _RunCopy(
                         "deferred",
                         reason="No copy starts after the execution's time limit.",
                         incomplete=True,
@@ -994,62 +1236,125 @@ class _Reconciliation:
                 return
             self.copy_run_file_batch(repo, head, changed[start : start + batch_size])
 
+    def copies_of(self, item: _StagingRun | _StagedBundle) -> dict[str, _RunCopy]:
+        """Where what became of a run's or a bundle's files is kept."""
+
+        return (
+            self.bundle_copies if isinstance(item, _StagedBundle) else self.run_copies
+        )
+
+    def changed_folders(
+        self,
+        items: Sequence[_StagingRun | _StagedBundle],
+        records: Mapping[str, Mapping[str, Any]],
+        copies: dict[str, _RunCopy],
+    ) -> list[_StagingRun | _StagedBundle]:
+        """The runs or bundles whose folder differs from the one their record
+        was copied from; the others' outcomes go in ``copies``."""
+
+        changed: list[_StagingRun | _StagedBundle] = []
+        for item in items:
+            record = records.get(item.run_id)
+            if (
+                record
+                and not record.get("removedAt")
+                and record.get("folderFingerprint") == item.folder.fingerprint
+            ):
+                copies[item.run_id] = _RunCopy("unchanged")
+            elif self.dry_run:
+                copies[item.run_id] = _RunCopy(
+                    "would_copy", files=len(item.folder.copied_files)
+                )
+            else:
+                changed.append(item)
+        return changed
+
     def copy_run_file_batch(
-        self, repo: str, head: str, runs: Sequence[_StagingRun]
+        self, repo: str, head: str, items: Sequence[_StagingRun | _StagedBundle]
     ) -> None:
         with TemporaryDirectory(prefix="staging-run-files-") as directory:
             root = Path(directory)
-            requested: list[dict[str, Any]] = []
-            for number, run in enumerate(runs):
+            runs: list[dict[str, Any]] = []
+            bundles: list[dict[str, Any]] = []
+            for number, item in enumerate(items):
                 try:
-                    requested.append(self.downloaded_run(repo, head, run, root, number))
+                    if isinstance(item, _StagedBundle):
+                        bundles.append(
+                            self.downloaded_bundle(repo, head, item, root, number)
+                        )
+                    else:
+                        runs.append(self.downloaded_run(repo, head, item, root, number))
                 except Exception as error:
-                    self.run_copies[run.run_id] = _RunCopy(
+                    self.copies_of(item)[item.run_id] = _RunCopy(
                         "error", reason=_described(error), incomplete=True
                     )
-            if not requested:
+            if not runs and not bundles:
                 return
             try:
                 answer = staging_run_files.publish(
-                    self.commands, self.run_files_request(repo, requested, []), root
+                    self.commands,
+                    self.run_files_request(repo, runs=runs, bundles=bundles),
+                    root,
                 )
             except Exception as error:
-                for run_request in requested:
-                    self.run_copies[run_request["runId"]] = _RunCopy(
-                        "error", reason=_described(error), incomplete=True
-                    )
+                for copies, requested in (
+                    (self.run_copies, runs),
+                    (self.bundle_copies, bundles),
+                ):
+                    for item_request in requested:
+                        copies[item_request["runId"]] = _RunCopy(
+                            "error", reason=_described(error), incomplete=True
+                        )
                 return
-        for run_request in requested:
-            run_id = run_request["runId"]
-            omitted = run_request["omittedFiles"]
-            self.run_copies[run_id] = _RunCopy(
-                "copied",
-                files=answer.get(run_id, {}).get("uploaded"),
-                reason=(
-                    f"Too large to copy: {', '.join(omitted)}." if omitted else None
-                ),
-            )
+        for copies, counts, requested in (
+            (self.run_copies, answer.runs, runs),
+            (self.bundle_copies, answer.staged_bundles, bundles),
+        ):
+            for item_request in requested:
+                run_id = item_request["runId"]
+                omitted = item_request["omittedFiles"]
+                copies[run_id] = _RunCopy(
+                    "copied",
+                    files=counts.get(run_id, {}).get("uploaded"),
+                    reason=(
+                        f"Too large to copy: {', '.join(omitted)}." if omitted else None
+                    ),
+                )
 
-    def downloaded_run(
-        self, repo: str, head: str, run: _StagingRun, root: Path, number: int
-    ) -> dict[str, Any]:
-        """The publication request of one run, with its files on disk."""
+    def downloaded_files(
+        self,
+        repo: str,
+        head: str,
+        folder: staging_run_files.RunFolder,
+        root: Path,
+        number: int,
+    ) -> tuple[list[dict[str, str]], list[str]]:
+        """A folder's copied files, downloaded at ``head`` into their own
+        directory, and the names of those too large to copy."""
 
-        folder = root / str(number)
-        folder.mkdir()
+        directory = root / str(number)
+        directory.mkdir()
         files: list[dict[str, str]] = []
         omitted: list[str] = []
-        for position, (name, listed) in enumerate(run.folder.copied_files.items()):
+        for position, (name, listed) in enumerate(folder.copied_files.items()):
             if listed.size > MAX_COPIED_FILE_BYTES:
                 omitted.append(name)
                 continue
-            destination = folder / str(position)
+            destination = directory / str(position)
             self.reader.download_file(
                 repo, listed, head, destination, max_bytes=MAX_COPIED_FILE_BYTES
             )
             files.append(
                 {"name": name, "file": str(destination), "hfBlobId": listed.blob_id}
             )
+        return files, omitted
+
+    def downloaded_run(
+        self, repo: str, head: str, run: _StagingRun, root: Path, number: int
+    ) -> dict[str, Any]:
+        """The publication request of one run, with its files on disk."""
+
+        files, omitted = self.downloaded_files(repo, head, run.folder, root, number)
         return {
             "runId": run.run_id,
             "folderFingerprint": run.folder.fingerprint,
@@ -1058,21 +1363,41 @@ class _Reconciliation:
             "omittedFiles": omitted,
         }
 
+    def downloaded_bundle(
+        self, repo: str, head: str, bundle: _StagedBundle, root: Path, number: int
+    ) -> dict[str, Any]:
+        """The publication request of one staged bundle, with its files on
+        disk: read at ``head``, and recorded at the commit that last changed
+        its folder, whose files are the same."""
+
+        files, omitted = self.downloaded_files(repo, head, bundle.folder, root, number)
+        return {
+            "runId": bundle.run_id,
+            "hfCommitSha": bundle.commit,
+            "stagedAt": bundle.staged_at,
+            "folderFingerprint": bundle.folder.fingerprint,
+            "files": files,
+            "omittedFiles": omitted,
+        }
+
     def settled_outcome(
         self,
         repo: str,
         head: str,
-        run: _StagingRun,
+        run_id: str,
+        folder_fingerprint: str,
         build: Mapping[str, Any] | None,
         record: Mapping[str, Any] | None,
     ) -> ReconcileOutcome | None:
-        """The run's outcome when its tree needs no further look, else ``None``."""
+        """The outcome of a run's or a staged bundle's tree when it needs no
+        further look, else ``None``: ``record`` is its copy's record, which
+        keeps the tree result of a state of its folder."""
 
         check = record.get("treeCheck") if record else None
         stored_id = build.get("buildArtifactId") if build else None
         if (
             not isinstance(check, Mapping)
-            or check.get("folderFingerprint") != run.folder.fingerprint
+            or check.get("folderFingerprint") != folder_fingerprint
             or check.get("buildArtifactId") != stored_id
         ):
             return None
@@ -1083,15 +1408,13 @@ class _Reconciliation:
             return self.outcome(
                 "staging",
                 recorded,
-                source_id=run.run_id,
+                source_id=run_id,
                 hf_repo=repo,
                 hf_commit=head,
                 reason=check.get("reason"),
                 source_file_conflicts=check.get("sourceFileConflicts"),
             )
-        return (
-            None if build is None else self.stored_run_outcome(repo, run.run_id, build)
-        )
+        return None if build is None else self.stored_run_outcome(repo, run_id, build)
 
     def stored_run_outcome(
         self, repo: str, run_id: str, build: Mapping[str, Any]
@@ -1298,9 +1621,12 @@ class _Reconciliation:
         folder_fingerprint: str | None,
         build_artifact_id: str | None,
         final_outcome: ReconcileOutcome | None = None,
+        *,
+        staged_bundle: bool = False,
     ) -> None:
-        """Remember that this state of the run's folder needs no further look,
-        with the outcome to repeat when it ended without a new tree."""
+        """Remember that this state of the run's or the staged bundle's folder
+        needs no further look, with the outcome to repeat when it ended without
+        a new tree."""
 
         if self.dry_run or folder_fingerprint is None:
             return
@@ -1314,7 +1640,7 @@ class _Reconciliation:
             check["reason"] = final_outcome.reason
             if final_outcome.source_file_conflicts:
                 check["sourceFileConflicts"] = final_outcome.source_file_conflicts
-        self.tree_checks.append(check)
+        (self.bundle_tree_checks if staged_bundle else self.tree_checks).append(check)
 
     def settle_plan(
         self, planned: _Planned, final_outcome: ReconcileOutcome
@@ -1327,6 +1653,7 @@ class _Reconciliation:
             planned.folder_fingerprint,
             stored.get("buildArtifactId") if stored else None,
             final_outcome,
+            staged_bundle=planned.staged_bundle,
         )
         return final_outcome
 
@@ -1426,6 +1753,7 @@ class _Reconciliation:
                     entry.source_id,
                     planned.folder_fingerprint,
                     planned.stored_build.get("buildArtifactId"),
+                    staged_bundle=planned.staged_bundle,
                 )
                 return self.stored_run_outcome(
                     entry.hf_repo, entry.source_id, planned.stored_build
@@ -1467,7 +1795,12 @@ class _Reconciliation:
                 return outcome("error", reason=_described(error), incomplete=True)
             stored_id = planned.stored_build.get("buildArtifactId")
             if not differs:
-                self.settle_tree(entry.source_id, planned.folder_fingerprint, stored_id)
+                self.settle_tree(
+                    entry.source_id,
+                    planned.folder_fingerprint,
+                    stored_id,
+                    staged_bundle=planned.staged_bundle,
+                )
                 return self.stored_run_outcome(
                     entry.hf_repo, entry.source_id, planned.stored_build
                 )
@@ -1541,7 +1874,10 @@ class _Reconciliation:
         except Exception as error:
             return outcome("error", reason=_described(error), incomplete=True)
         self.settle_tree(
-            entry.source_id, planned.folder_fingerprint, published.build_artifact_id
+            entry.source_id,
+            planned.folder_fingerprint,
+            published.build_artifact_id,
+            staged_bundle=planned.staged_bundle,
         )
         built = outcome(
             "built",
@@ -1688,6 +2024,11 @@ def summarize(
     run_files = Counter(
         outcome.run_files for outcome in builds if outcome.run_files is not None
     )
+    staged_bundle_files = Counter(
+        outcome.staged_bundle_files
+        for outcome in builds
+        if outcome.staged_bundle_files is not None
+    )
     return {
         "country": country,
         "kinds": list(kinds),
@@ -1703,6 +2044,11 @@ def summarize(
         "latest": latest_steps[-1].fields() if latest_steps else None,
         "releases_record": record_steps[-1].fields() if record_steps else None,
         **({"run_files": dict(run_files)} if run_files else {}),
+        **(
+            {"staged_bundle_files": dict(staged_bundle_files)}
+            if staged_bundle_files
+            else {}
+        ),
     }
 
 

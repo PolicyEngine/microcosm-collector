@@ -172,6 +172,7 @@ def list_builds(
             classifier,
             clock=lambda: INVENTORY_TIME,
             release_datasets={"uk": UK_RELEASES},
+            staging_datasets={},
         )
     return inventory, hugging_face
 

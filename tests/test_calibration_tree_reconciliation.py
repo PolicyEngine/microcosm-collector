@@ -2346,10 +2346,9 @@ def test_a_staged_bundle_without_a_run_folder_gets_a_tree() -> None:
 
     outcomes = reconciliation.run(kinds=["staging"])
 
-    assert sorted(outcomes_by_source(outcomes)) == [
-        (BUNDLE_ID, "built"),
-        (RUN_ID, "built"),
-    ]
+    assert sorted(outcomes_by_source(outcomes)) == sorted(
+        [(BUNDLE_ID, "built"), (RUN_ID, "built")]
+    )
     request = reconciliation.bun.build_of(BUNDLE_ID)["request"]
     assert request["kind"] == "staging"
     assert request["runId"] == BUNDLE_ID

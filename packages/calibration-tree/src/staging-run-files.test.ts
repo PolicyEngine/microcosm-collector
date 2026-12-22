@@ -1160,5 +1160,5 @@ test("an index without staged bundles reads with none", async () => {
 
   const index = parseStagingRunFilesIndex({ schemaVersion: 1, country: "us", hfRepo: null, updatedAt: null, runs: {} }, "us");
 
-  expect((index as Record<string, unknown>).stagedBundles).toEqual({});
+  expect(index.stagedBundles).toEqual({});
 });

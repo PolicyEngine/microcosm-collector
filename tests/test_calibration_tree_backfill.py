@@ -1696,7 +1696,7 @@ def test_a_receipt_naming_the_staging_repo_is_read_from_it() -> None:
         "calibration_diagnostics.json"
     )
     assert all(
-        US_RELEASES not in request.url.path
+        f"/{US_RELEASES}/" not in request.url.path
         for request in backfill.hugging_face.requests
     )
 

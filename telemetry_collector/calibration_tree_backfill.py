@@ -52,17 +52,21 @@ package's staging readers that locate its files:
   declared file that is only copied is left out when the folder lacks it or it
   has another digest;
 - a run whose manifest declares a ``staged_dataset`` receipt instead is
-  read from the staged bundle the receipt names, in the country's release
-  repo at the receipt's revision, with the receipt's SHA-256 checked;
-- an entry whose repo is the release repo is a staged bundle at
-  ``staged/<id>/``: its ``calibration_diagnostics.json`` or its single
-  ``<dataset>.diagnostics.json``, diagnostics only.
+  read from the staged bundle the receipt names, in the repo the receipt
+  names at the receipt's revision, with the receipt's SHA-256 checked. That
+  repo is the country's release repo or its staging repo; a receipt naming any
+  other repo makes the run unbuildable;
+- an entry whose repo is the release repo, or a staging repo entry with no
+  ``runs/<id>/`` folder, is a staged bundle at ``staged/<id>/`` in the
+  entry's repo: its ``calibration_diagnostics.json`` or its single
+  ``<dataset>.diagnostics.json``, diagnostics only. A staging repo entry with
+  both folders is read from its run folder.
 
 Each build's label, publication time, repo and commit come from production's
 entry, so its tree records what production's does, except for a staged
 bundle reached through a ``staged_dataset`` receipt: the tree worker's
 request gives each file only a path, so that tree names the staging repo and
-commit for diagnostics read from the release repo at the receipt's revision.
+commit for diagnostics read from the repo and revision the receipt names.
 
 **The latest build.** Only the entry production's
 ``latestReleaseBuildArtifactId`` names asks to become its country's latest,
@@ -900,14 +904,16 @@ def _receipt_source(
         raise SourceUnbuildableError(
             f"Run {run_id}'s staged dataset receipt names another run."
         )
-    # The token is only ever sent to the country's own release repo. The key
-    # is Microcosm's own field name; the collector's vocabulary test allows the
-    # word only in this exact expression.
-    if delivery.get("repository") != RELEASE_REPOS[entry.country]:
+    # The token is only ever sent to the country's own release repo or, when
+    # it has one, its staging repo. The key is Microcosm's own field name; the
+    # collector's vocabulary test allows the word only in this exact expression.
+    bundle_repo = delivery.get("repository")
+    if bundle_repo not in _staged_bundle_repos(entry.country):
         raise SourceUnbuildableError(
             f"Run {run_id}'s staged dataset receipt names a repo that is not "
-            f"{entry.country.upper()}'s release repo."
+            f"{entry.country.upper()}'s release repo or its staging repo."
         )
+    assert isinstance(bundle_repo, str)
     if delivery.get("prefix") != f"staged/{run_id}":
         raise SourceUnbuildableError(
             f"Run {run_id}'s staged dataset receipt's prefix is not staged/{run_id}."
@@ -932,22 +938,38 @@ def _receipt_source(
     return _staged_bundle_source(
         entry,
         listings,
-        dataset=RELEASE_REPOS[entry.country],
+        dataset=bundle_repo,
         revision=revision,
         file_name=name,
         declared_sha256=digest,
     )
 
 
+def _staged_bundle_repos(country: str) -> frozenset[str]:
+    """The repos a country's staged bundles are read from: its release repo,
+    which holds older UK bundles, and its staging repo, when it has one."""
+
+    repos = {RELEASE_REPOS[country]}
+    staging_repo = STAGING_REPOS.get(country)
+    if staging_repo is not None:
+        repos.add(staging_repo)
+    return frozenset(repos)
+
+
 def staging_source(
     entry: ProductionEntry, reader: HuggingFaceReader, listings: Listings
 ) -> BuildSource:
     run_id = entry.source_id
-    if entry.hf_repo == RELEASE_REPOS[entry.country]:
+    run_folder = f"runs/{run_id}"
+    if entry.hf_repo == RELEASE_REPOS[entry.country] or not listings.folder(
+        entry.hf_repo, entry.hf_commit, run_folder
+    ):
+        # A release repo holds only bundles. In the staging repo, an ID whose
+        # run folder holds no file at the entry's commit is a bundle: the run
+        # folder comes first, so an ID has one tree.
         return _staged_bundle_source(
             entry, listings, dataset=entry.hf_repo, revision=entry.hf_commit
         )
-    run_folder = f"runs/{run_id}"
     run_manifest_read = read_json(
         reader, entry.hf_repo, f"{run_folder}/run_manifest.json", entry.hf_commit
     )
