@@ -2268,7 +2268,7 @@ under, with what became of its copy:
 | `complete` | every file the build was built from or copies has a copy, stored before or by another writer meanwhile | yes |
 | `would_copy` | a dry run would store copies | |
 | `copied` | copies were stored | yes |
-| `not_copied` | its missing copies can't be stored: they differ or are too large, or the store holds no tree for the build | yes |
+| `not_copied` | its missing copies can't be stored: they differ, are too large or are left out (a verification report that does not name its release build, or a staged build's), or the store holds no tree for the build | yes |
 | `invalid` | the stored entry failed the checks | yes |
 | `not_found` | its files are not at its commit, or Hugging Face no longer holds the commit | yes |
 | `error` | a Hugging Face failure, a download that differs from its listing, or a Bun exit 1 or 3; the next build still runs | no |
@@ -2489,8 +2489,10 @@ Python. Without `--kind` it covers both kinds, or only releases for BE.
   withdrawn ones included, read by `telemetry_collector/releases_record.py`,
   the collector's one parser of the record, which the latest rule's
   `calibration_trees.releases_record_currents` reads it with too.
-  A build the store holds under its release ID is `already_stored`, with no
-  further read. Any other build's commit is the newest last commit among its
+  A build the store holds under its release ID is `already_stored` and is not
+  built again; after the builds, its folder is listed once for a missing
+  verification report copy (below). Any other build's commit is the newest
+  last commit among its
   folder's files; its folder must hold `calibration_diagnostics.json`, and
   its `release_manifest.json` must name the same release and build. Its tree
   records the record's `published_at` as `toISOString` writes it. The current

@@ -86,6 +86,10 @@ const SHA256_RE = /^[0-9a-f]{64}$/;
 const ACCEPTED_AT_RE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?(Z|[+-]\d{2}:\d{2})$/;
 // The emitter's refused characters in a forced reason.
 const REFUSED_REASON_CHARACTERS_RE = /[\u0000-\u001f\u007f-\u009f\u2028\u2029]/;
+// A blank reason: white space alone, as Python's str.strip() removes it. That is
+// JavaScript's white space without U+FEFF, which Python keeps; the other
+// characters Python removes and JavaScript keeps are refused characters above.
+const BLANK_REASON_RE = /^[^\S\uFEFF]*$/;
 
 export type PromotionChange = (typeof PROMOTION_CHANGES)[number];
 
@@ -180,7 +184,7 @@ function checkedPromotion(value: unknown, failure: ErrorClass): Promotion {
     refuse("verification_report_sha256 must be a SHA-256 or null.");
   }
   if (forced_reason !== null) {
-    if (typeof forced_reason !== "string" || !forced_reason.trim()) {
+    if (typeof forced_reason !== "string" || BLANK_REASON_RE.test(forced_reason)) {
       refuse("forced_reason must be text that is not blank, or null.");
     }
     const reason = forced_reason as string;

@@ -15,7 +15,9 @@ Python:
 - **Release:** every build the release repo's ``releases.json`` lists,
   withdrawn ones included (``enumerateRecordedBuildCandidates``), parsed by
   ``telemetry_collector.releases_record``. A build the store holds under its
-  release ID is ``already_stored``, with no further read. Any other build's
+  release ID is ``already_stored`` and is not built again; after the builds,
+  its folder is listed once for a missing verification report copy
+  (``release_source_copies``). Any other build's
   commit is the newest last commit among its folder's files
   (``HuggingFaceReader.last_commits``); the folder must hold
   ``calibration_diagnostics.json``, and its ``release_manifest.json``, read

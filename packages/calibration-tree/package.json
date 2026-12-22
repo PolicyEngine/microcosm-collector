@@ -76,7 +76,7 @@
     "manifest-read": "bun run src/calibration-tree-manifest-read.ts",
     "staging-run-files": "bun run src/staging-run-files-command.ts",
     "releases-record-copy": "bun run src/calibration-tree-releases-record-copy.ts",
-    "promotion-records": "bun run src/calibration-tree-promotion-records.ts",
+    "promotion-record": "bun run src/calibration-tree-promotion-records.ts",
     "source-copies": "bun run src/calibration-tree-source-copies.ts"
   },
   "dependencies": {

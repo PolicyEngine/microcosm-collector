@@ -490,8 +490,12 @@ def test_nothing_this_command_publishes_moves_the_latest() -> None:
     ] == [False, False]
 
 
-def test_a_build_the_store_holds_is_already_stored_with_no_further_read() -> None:
+def test_a_build_the_store_holds_is_already_stored_and_none_of_its_files_is_read() -> (
+    None
+):
     reconciliation = us_release_reconciliation()
+    # The stand-in for the source-copy command, so the catch-up's copy step runs.
+    reconciliation.bun = SourceCopyBun()
     stored = {
         "buildArtifactId": "a" * 64,
         "kind": "release",
@@ -510,8 +514,9 @@ def test_a_build_the_store_holds_is_already_stored_with_no_further_read() -> Non
         (OLDER_ID, "already_stored"),
     ]
     assert outcome_of(outcomes, OLDER_ID).build_artifact_id == "a" * 64
+    # Its folder may be listed for a missing report copy; no file of it is read.
     assert not any(
-        OLDER_BUILD in path for path in requested_paths(reconciliation.hugging_face)
+        OLDER_BUILD in path for path in reconciliation.hugging_face.downloaded_paths()
     )
     assert [call["source"] for call in reconciliation.bun.steps("build")] == [
         CURRENT_ID
