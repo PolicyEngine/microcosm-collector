@@ -14,6 +14,7 @@ from types import SimpleNamespace
 import httpx
 import pytest
 
+from telemetry_collector import huggingface_check
 from telemetry_collector.huggingface_check import (
     CONFIGURATION_CHECK,
     TOKEN_CHECK,
@@ -274,6 +275,26 @@ def test_the_summary_lists_each_release_repo_as_checked() -> None:
     assert summary["releases_record_checked"] == CHECKED_RELEASE_REPOS
     assert summary["releases_record_completed"] == CHECKED_RELEASE_REPOS
     assert "switched off" not in summary["message"]
+
+
+def test_with_every_dataset_switched_off_the_summary_says_so(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(
+        huggingface_check,
+        "HUGGINGFACE_DATASETS",
+        tuple(
+            replace(dataset, checks_releases_record=False)
+            for dataset in HUGGINGFACE_DATASETS
+        ),
+    )
+
+    _, log_entries = run_main(hub_with_every_dataset())
+
+    summary = log_entries[-1]
+    assert summary["releases_record_checked"] == []
+    assert summary["releases_record_completed"] == []
+    assert "releases.json check is switched off" in summary["message"]
 
 
 def test_the_us_uk_and_be_release_repos_check_their_releases_json() -> None:
@@ -690,12 +711,20 @@ def test_a_file_the_checksum_list_records_is_accepted(
     assert hub.requests_to(httpx.URL(CONTENT_HOST).host) == []
 
 
-def test_a_file_whose_checksum_list_digest_differs_is_reported() -> None:
+@pytest.mark.parametrize(
+    "differing_file", [EXTRA_FILE, EXTRA_LFS_FILE], ids=["downloaded", "LFS"]
+)
+def test_a_file_whose_checksum_list_digest_differs_is_reported(
+    differing_file: str,
+) -> None:
     hub, dataset = hub_with_unlisted_files(
         checksum_list(
-            (digest(b"one published file"), "data.bin"),
-            (digest(b"what the list once recorded"), EXTRA_FILE),
-            (digest(b"held back rows"), EXTRA_LFS_FILE),
+            *(
+                (digest(b"what the list once recorded"), name)
+                if name == differing_file
+                else (sha256, name)
+                for sha256, name in EVERY_FILE_RECORDED
+            )
         )
     )
 
@@ -703,33 +732,61 @@ def test_a_file_whose_checksum_list_digest_differs_is_reported() -> None:
 
     assert [finding.code for finding in outcome.findings] == ["SHA256_MISMATCH"]
     finding = outcome.findings[0]
-    assert f"{LISTED_FOLDER}/{EXTRA_FILE}" in finding.message
+    assert f"{LISTED_FOLDER}/{differing_file}" in finding.message
     assert f"{LISTED_FOLDER}/sha256sums.txt" in finding.message
     assert digest(b"what the list once recorded") in finding.message
     assert outcome.releases_record_completed == (dataset.name,)
 
 
 @pytest.mark.parametrize(
-    "checksum_list_content",
-    [checksum_list((digest(b"held back rows"), EXTRA_LFS_FILE)), None],
-    ids=["a checksum list without it", "no checksum list"],
+    ("checksum_list_content", "unlisted_names"),
+    [
+        (
+            checksum_list((digest(b"held back rows"), EXTRA_LFS_FILE)),
+            [EXTRA_FILE],
+        ),
+        (b"", [EXTRA_FILE, EXTRA_LFS_FILE]),
+        (None, [EXTRA_FILE, EXTRA_LFS_FILE]),
+    ],
+    ids=["a checksum list without it", "an empty checksum list", "no checksum list"],
 )
 def test_a_file_in_neither_list_is_reported(
-    checksum_list_content: bytes | None,
+    checksum_list_content: bytes | None, unlisted_names: list[str]
 ) -> None:
     hub, dataset = hub_with_unlisted_files(checksum_list_content)
 
     outcome = run_with_listed_build(hub, dataset)
 
-    expected_paths = [f"{LISTED_FOLDER}/{EXTRA_FILE}"]
-    if checksum_list_content is None:
-        expected_paths.append(f"{LISTED_FOLDER}/{EXTRA_LFS_FILE}")
     assert [finding.code for finding in outcome.findings] == [
         "FILE_NOT_IN_MANIFEST"
-    ] * len(expected_paths)
-    for finding, path in zip(outcome.findings, sorted(expected_paths), strict=True):
-        assert path in finding.message
+    ] * len(unlisted_names)
+    for finding, name in zip(outcome.findings, unlisted_names, strict=True):
+        assert f"{LISTED_FOLDER}/{name}" in finding.message
     assert outcome.releases_record_completed == (dataset.name,)
+
+
+def test_a_file_in_a_subfolder_is_not_vouched_for_by_a_row_of_its_name() -> None:
+    hub, dataset = hub_with_unlisted_files(checksum_list(*EVERY_FILE_RECORDED))
+    nested_path = f"{LISTED_FOLDER}/nested/{EXTRA_FILE}"
+    hub.datasets[dataset.name].files[nested_path] = b'{"columns": []}'
+
+    outcome = run_with_listed_build(hub, dataset)
+
+    assert [finding.code for finding in outcome.findings] == ["FILE_NOT_IN_MANIFEST"]
+    assert nested_path in outcome.findings[0].message
+
+
+def test_a_checksum_list_that_cannot_be_read_leaves_the_check_unfinished() -> None:
+    hub, dataset = hub_with_unlisted_files(checksum_list(*EVERY_FILE_RECORDED))
+    hub.datasets[dataset.name].file_answers[f"{LISTED_FOLDER}/sha256sums.txt"] = (
+        500,
+        None,
+    )
+
+    outcome = run_with_listed_build(hub, dataset)
+
+    assert [finding.code for finding in outcome.findings] == ["HTTP_500"]
+    assert outcome.releases_record_completed == ()
 
 
 EXTRA_FILE_SHA256 = digest(b'{"columns": []}')
@@ -772,7 +829,8 @@ def test_an_unreadable_checksum_list_is_reported(
     outcome = run_with_listed_build(hub, dataset)
 
     # The list vouches for nothing, so both files outside the manifest are
-    # reported, and the check still finishes: every file was compared.
+    # reported, and the check still finishes: every file outside the manifest
+    # was reported.
     assert [finding.code for finding in outcome.findings] == [
         "CHECKSUM_LIST_UNREADABLE",
         "FILE_NOT_IN_MANIFEST",

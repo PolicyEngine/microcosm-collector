@@ -2996,7 +2996,8 @@ worker job mounts, and runs two checks:
    entries change only `withdrawn`; nothing inside an existing build folder
    is added, changed or removed) need that earlier state, so only the release
    writer applies them. The file check above finds any later change to a
-   build's files except a change to those three.
+   build's files except a change to those three, or the deletion of a file
+   that only the build's `sha256sums.txt` records.
 
 **Problems and issues.** Each problem is one JSON log entry with severity
 `ERROR`, naming the check, the dataset and a code such as `HTTP_404`,

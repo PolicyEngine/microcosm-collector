@@ -30,7 +30,8 @@ a day. It runs two checks:
    is added, changed or removed) need the earlier state, so only the release
    writer can apply them. Checking every file against its manifest or its
    checksum list finds a later change to any file except the two manifests
-   and the checksum list.
+   and the checksum list, or the deletion of a file that only the checksum
+   list records.
 
 Each problem is printed as one JSON log entry with severity ``ERROR``, which
 Cloud Logging reads from a job's standard output, followed by one summary
