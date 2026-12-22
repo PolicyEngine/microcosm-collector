@@ -695,6 +695,7 @@ dependencies = [
     { name = "google-auth" },
     { name = "google-cloud-storage" },
     { name = "httpx" },
+    { name = "microcosm-emitter-interface" },
     { name = "psycopg", extra = ["binary"] },
     { name = "pyjwt" },
     { name = "requests" },
@@ -719,6 +720,7 @@ requires-dist = [
     { name = "google-auth", specifier = ">=2.35,<3" },
     { name = "google-cloud-storage", specifier = ">=3,<4" },
     { name = "httpx", specifier = ">=0.28,<1" },
+    { name = "microcosm-emitter-interface", specifier = ">=0.22,<1" },
     { name = "psycopg", extras = ["binary"], specifier = ">=3.2,<4" },
     { name = "pyjwt", specifier = ">=2.10,<3" },
     { name = "requests", specifier = ">=2.32,<3" },
@@ -732,6 +734,15 @@ dev = [
     { name = "pytest", specifier = ">=8.3,<9" },
     { name = "pyyaml", specifier = ">=6,<7" },
     { name = "ruff", specifier = ">=0.11,<1" },
+]
+
+[[package]]
+name = "microcosm-emitter-interface"
+version = "0.22.0"
+source = { registry = "https://pypi.org/simple" }
+sdist = { url = "https://files.pythonhosted.org/packages/b7/00/7177266562cf6f8f2e2f1b6a0704b23ae7c3b5eba8cc00d85e437a77aea1/microcosm_emitter_interface-0.22.0.tar.gz", hash = "sha256:fb35a150fc75ffbd021d6f447837419aa7557f1501decb6a0693f832d942bc3d", size = 53808, upload-time = "2026-12-14T18:18:16.395Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/8a/16/57c21079ff5c4b267c3c9bbeb4ae032bb99ce814d793724527af05103368/microcosm_emitter_interface-0.22.0-py3-none-any.whl", hash = "sha256:11e326e00b91fd00e5ee5d5926a648aa8bce05a497367bf4bbd211ea71174f06", size = 82343, upload-time = "2026-12-14T18:18:15.385Z" },
 ]
 
 [[package]]

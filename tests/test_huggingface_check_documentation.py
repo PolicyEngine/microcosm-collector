@@ -1,12 +1,7 @@
-"""The README says how the daily check runs, opens issues and is switched on."""
+"""The README says how the daily check runs, what it checks and opens issues."""
 
 import re
 from pathlib import Path
-
-from telemetry_collector.huggingface_check import (
-    RELEASE_RULES_DISTRIBUTION,
-    RELEASE_RULES_MODULE,
-)
 
 ROOT = Path(__file__).resolve().parents[1]
 SECTION_HEADING = "## Daily Hugging Face check"
@@ -59,12 +54,12 @@ def test_the_readme_says_how_the_check_runs_and_reaches_a_person() -> None:
     assert "notification channel" not in section
 
 
-def test_the_readme_says_what_switching_on_the_releases_json_check_needs() -> None:
+def test_the_readme_says_where_the_releases_json_check_runs_and_its_rules() -> None:
     section = readme_section()
 
     assert "`checks_releases_record`" in section
-    assert RELEASE_RULES_DISTRIBUTION in section
-    assert f"`{RELEASE_RULES_MODULE}`" in section
+    assert "microcosm-emitter-interface" in section
+    assert "`microcosm_emitter_interface.releases`" in section
     assert "`manifest_file_digests`" in section
     assert "tests/test_releases_record_check.py" in section
 

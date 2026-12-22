@@ -16,13 +16,9 @@ import pytest
 
 from telemetry_collector.huggingface_check import (
     CONFIGURATION_CHECK,
-    RELEASE_RULES_MODULE,
-    RELEASES_RECORD_CHECK,
     TOKEN_CHECK,
     Finding,
-    ReleaseRulesUnavailableError,
     check_token_access,
-    load_release_rules,
     main,
     manifest_file_digests,
     run_all_checks,
@@ -261,47 +257,13 @@ def test_the_check_runs_as_a_module_and_exits_nonzero_without_a_token() -> None:
     assert TOKEN_VARIABLE in entry["message"]
 
 
-# The releases.json check stays off until the interface package is published --
+# The releases.json check of each release repo ---------------------------------
 
 
 def reader_for(hub: FakeHuggingFace) -> HuggingFaceReader:
     return HuggingFaceReader(
         HuggingFaceReadSettings(token=EXAMPLE_TOKEN), client=hub.client()
     )
-
-
-def release_rules_must_not_load():
-    raise AssertionError("The releases.json rules were loaded.")
-
-
-def test_no_dataset_checks_releases_json_unless_the_interface_is_a_dependency() -> None:
-    dependencies = tomllib.loads((ROOT / "pyproject.toml").read_text())["project"][
-        "dependencies"
-    ]
-    interface_declared = any(
-        dependency.startswith("microcosm-emitter-interface")
-        for dependency in dependencies
-    )
-    switched_on = [
-        dataset.name
-        for dataset in HUGGINGFACE_DATASETS
-        if dataset.checks_releases_record
-    ]
-
-    assert interface_declared or switched_on == []
-
-
-def test_with_every_dataset_switched_off_the_rules_are_never_loaded() -> None:
-    hub = hub_with_every_dataset()
-
-    findings = run_checks(
-        reader_for(hub),
-        HUGGINGFACE_DATASETS,
-        release_rules_loader=release_rules_must_not_load,
-    )
-
-    assert findings == []
-    assert all(request.url.path.count("/tree/") == 0 for request in hub.requests)
 
 
 def test_the_summary_lists_each_release_repo_as_checked() -> None:
@@ -358,10 +320,11 @@ def stand_in_release_rules(
 ) -> SimpleNamespace:
     """Rules that find nothing wrong with a releases.json listing ``builds``.
 
-    The real rules come from the interface package, which CI doesn't install;
-    these let a releases.json check run without it. ``folder_check`` stands in
-    for the interface's check of every listed build's folder; ``builds`` maps
-    each listed release to its builds; ``refuse`` refuses the record itself.
+    They let a test choose what the rules find, without writing a record and
+    build folders that the interface package's rules accept. ``folder_check``
+    stands in for the interface's check of every listed build's folder;
+    ``builds`` maps each listed release to its builds; ``refuse`` refuses the
+    record itself.
     """
 
     def parse(content):
@@ -399,7 +362,7 @@ def test_a_releases_json_check_that_ran_to_its_end_is_listed_as_completed() -> N
     hub, dataset = switched_on_hub({"releases.json": b"{}"})
 
     outcome = run_all_checks(
-        reader_for(hub), [dataset], release_rules_loader=stand_in_release_rules
+        reader_for(hub), [dataset], release_rules=stand_in_release_rules()
     )
 
     assert outcome.findings == []
@@ -416,7 +379,7 @@ def test_a_releases_json_check_stopped_by_a_read_error_is_not_completed() -> Non
     outcome = run_all_checks(
         reader_for(hub),
         [dataset],
-        release_rules_loader=lambda: stand_in_release_rules(reads_a_missing_manifest),
+        release_rules=stand_in_release_rules(reads_a_missing_manifest),
     )
 
     assert [finding.code for finding in outcome.findings] == ["HTTP_404"]
@@ -427,7 +390,7 @@ def test_a_missing_releases_json_is_not_a_completed_check() -> None:
     hub, dataset = switched_on_hub({})
 
     outcome = run_all_checks(
-        reader_for(hub), [dataset], release_rules_loader=stand_in_release_rules
+        reader_for(hub), [dataset], release_rules=stand_in_release_rules()
     )
 
     assert [finding.code for finding in outcome.findings] == ["RECORD_MISSING"]
@@ -441,7 +404,7 @@ def test_a_dataset_whose_token_check_failed_has_no_completed_releases_json_check
     hub.datasets[dataset.name].forced_status = 503
 
     outcome = run_all_checks(
-        reader_for(hub), [dataset], release_rules_loader=stand_in_release_rules
+        reader_for(hub), [dataset], release_rules=stand_in_release_rules()
     )
 
     assert [(finding.check, finding.code) for finding in outcome.findings] == [
@@ -450,85 +413,16 @@ def test_a_dataset_whose_token_check_failed_has_no_completed_releases_json_check
     assert outcome.releases_record_completed == ()
 
 
-def test_without_the_interface_package_no_releases_json_check_completes() -> None:
-    hub, dataset = switched_on_hub({"releases.json": b"{}"})
-
-    def interface_missing():
-        raise ReleaseRulesUnavailableError("microcosm-emitter-interface is missing.")
-
-    outcome = run_all_checks(
-        reader_for(hub), [dataset], release_rules_loader=interface_missing
-    )
-
-    assert outcome.releases_record_completed == ()
-
-
-def test_a_dataset_switched_on_without_the_interface_package_fails_the_check() -> None:
-    hub = hub_with_every_dataset()
-    switched_on = replace(HUGGINGFACE_DATASETS[1], checks_releases_record=True)
-
-    def interface_missing():
-        raise ReleaseRulesUnavailableError("microcosm-emitter-interface is missing.")
-
-    findings = run_checks(
-        reader_for(hub),
-        [HUGGINGFACE_DATASETS[0], switched_on],
-        release_rules_loader=interface_missing,
-    )
-
-    assert findings == [
-        Finding(
-            dataset=switched_on.name,
-            check=RELEASES_RECORD_CHECK,
-            code="RELEASE_RULES_UNAVAILABLE",
-            message="microcosm-emitter-interface is missing.",
-        )
-    ]
-
-
 def test_a_dataset_whose_token_check_failed_gets_no_releases_json_check() -> None:
     hub = hub_with_every_dataset()
     switched_on = replace(HUGGINGFACE_DATASETS[1], checks_releases_record=True)
     hub.datasets[switched_on.name].forced_status = 404
 
-    findings = run_checks(
-        reader_for(hub), [switched_on], release_rules_loader=lambda: object()
-    )
+    findings = run_checks(reader_for(hub), [switched_on], release_rules=object())
 
     assert [(finding.check, finding.code) for finding in findings] == [
         (TOKEN_CHECK, "HTTP_404")
     ]
-
-
-def test_loading_the_rules_names_the_package_when_it_is_missing(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    monkeypatch.setitem(sys.modules, RELEASE_RULES_MODULE, None)
-
-    with pytest.raises(ReleaseRulesUnavailableError) as raised:
-        load_release_rules()
-
-    assert "microcosm-emitter-interface" in str(raised.value)
-
-
-def test_importing_the_check_does_not_import_the_interface_package() -> None:
-    completed = subprocess.run(
-        [
-            sys.executable,
-            "-c",
-            "import sys, telemetry_collector.huggingface_check; "
-            "print(any(name.startswith('microcosm_emitter_interface') "
-            "for name in sys.modules))",
-        ],
-        cwd=ROOT,
-        env={"PATH": os.environ["PATH"]},
-        capture_output=True,
-        text=True,
-        check=True,
-        timeout=60,
-    )
-
-    assert completed.stdout.strip() == "False"
 
 
 # The build manifest's file list ------------------------------------------------
@@ -638,7 +532,7 @@ def test_a_build_without_its_release_manifest_leaves_the_check_unfinished() -> N
     outcome = run_all_checks(
         reader_for(hub),
         [dataset],
-        release_rules_loader=lambda: stand_in_release_rules(builds=LISTED_BUILD),
+        release_rules=stand_in_release_rules(builds=LISTED_BUILD),
     )
 
     assert outcome.releases_record_completed == ()
@@ -652,7 +546,7 @@ def test_a_build_whose_manifest_cannot_be_read_leaves_the_check_unfinished() -> 
     outcome = run_all_checks(
         reader_for(hub),
         [dataset],
-        release_rules_loader=lambda: stand_in_release_rules(builds=LISTED_BUILD),
+        release_rules=stand_in_release_rules(builds=LISTED_BUILD),
     )
 
     assert [finding.code for finding in outcome.findings] == [
@@ -675,7 +569,7 @@ def test_a_build_whose_files_were_compared_finishes_the_check() -> None:
     outcome = run_all_checks(
         reader_for(hub),
         [dataset],
-        release_rules_loader=lambda: stand_in_release_rules(builds=LISTED_BUILD),
+        release_rules=stand_in_release_rules(builds=LISTED_BUILD),
     )
 
     assert outcome.findings == []
@@ -688,7 +582,7 @@ def test_a_refused_record_leaves_the_check_unfinished() -> None:
     outcome = run_all_checks(
         reader_for(hub),
         [dataset],
-        release_rules_loader=lambda: stand_in_release_rules(refuse=True),
+        release_rules=stand_in_release_rules(refuse=True),
     )
 
     assert [finding.code for finding in outcome.findings] == ["RECORD_INVALID"]
@@ -712,7 +606,7 @@ def test_every_listed_build_is_checked_after_one_that_was_not_compared() -> None
     outcome = run_all_checks(
         reader_for(hub),
         [dataset],
-        release_rules_loader=lambda: stand_in_release_rules(
+        release_rules=stand_in_release_rules(
             builds={"release": ["build-1", "build-2"]}
         ),
     )
@@ -762,7 +656,7 @@ def run_with_listed_build(hub: FakeHuggingFace, dataset: object):
     return run_all_checks(
         reader_for(hub),
         [dataset],
-        release_rules_loader=lambda: stand_in_release_rules(builds=LISTED_BUILD),
+        release_rules=stand_in_release_rules(builds=LISTED_BUILD),
     )
 
 
