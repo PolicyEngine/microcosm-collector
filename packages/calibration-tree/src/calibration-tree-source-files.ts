@@ -24,6 +24,7 @@ export const CALIBRATION_TREE_SOURCE_FILE_NAMES = {
   demographics: "demographics.json",
   parentBuildManifest: "parent_build_manifest.json",
   reformValidation: "reform_validation.json",
+  verificationReport: "verification_report.json",
 } as const;
 
 export type CalibrationTreeSourceFile = keyof typeof CALIBRATION_TREE_SOURCE_FILE_NAMES;

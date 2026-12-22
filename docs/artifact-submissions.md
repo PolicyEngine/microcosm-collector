@@ -124,7 +124,7 @@ because of it.
 | `contract_version` | The integer `1`. |
 | `kind` | `calibration-diagnostics`, `orrery-inputs` or `releases-record`. |
 | `licensed_data` | Required boolean: whether the build used licensed microdata. See "Disclosure". |
-| `provenance` | An object with exactly the five keys below. Every key is required: `release` and `huggingface` may be `null`, but are never left out. |
+| `provenance` | An object with the five keys below, and for `releases-record` optionally `promotion`. Each of the five is required: `release` and `huggingface` may be `null`, but are never left out. A `promotion` that is left out or `null` is not part of the provenance, so it changes no submission ID. |
 | `provenance.run_id` | The telemetry run ID: 1–192 characters from `A-Z`, `a-z`, `0-9`, `.`, `_`, `:` and `-`, starting with a letter or digit (`[A-Za-z0-9][A-Za-z0-9._:-]{0,191}`), as for `POST /v1/runs`. The run does not have to be registered with the collector. |
 | `provenance.build_id` | The build: the attempt ID Microcosm assigns, the same from staging through release. 1–128 characters from `A-Z`, `a-z`, `0-9`, `.`, `_` and `-`, starting with a letter or digit (`[A-Za-z0-9][A-Za-z0-9._-]{0,127}`). This is the emitter interface's `safe_identifier` rule. |
 | `provenance.country_code` | Two upper-case letters, as in run registration. |
@@ -132,6 +132,12 @@ because of it.
 | `provenance.huggingface` | Where the same bytes live on Hugging Face: an object with exactly `repo`, `commit` and `folder`, or `null`. Required (not `null`) for `calibration-diagnostics` and `releases-record`. For `orrery-inputs` it may be `null`, for a build that exists only on the build machine. |
 | `provenance.huggingface.repo` | The dataset repo, `owner/name`. Each of the two parts is 1–96 characters with the `build_id` character set, starting with a letter or digit. |
 | `provenance.huggingface.commit` | 40 lowercase hex characters: the full ID of the Hugging Face commit that added the folder, which is the commit that wrote these files there. Never a later commit, a branch or a tag, so the same folder always gives the same submission ID. For `releases-record`, the commit that wrote the submitted `releases.json`, so each change is its own submission. |
+| `provenance.promotion` | Only for `releases-record`, and optional until a later task makes it required: how the change came about, an object with exactly the five keys below, each required and each but `change` nullable. Another kind that names it is refused (422). The handler stores it beside the stored `releases.json` copy (the README's "Moving the latest when releases.json changes"). |
+| `provenance.promotion.change` | `promote` (an already published build made current), `publish` (a publication that makes its build current) or `withdraw`. |
+| `provenance.promotion.previous_current` | The build current before the change, with the `build_id` syntax, or `null`. |
+| `provenance.promotion.withdrawn_build` | The build a `withdraw` withdrew, with the `build_id` syntax: required for `withdraw` and `null` for any other change. It cannot be `build_id`, the build current after the change, and the submitted `releases.json` must list it as withdrawn in `release`. |
+| `provenance.promotion.verification_report_sha256` | The SHA-256 of the build's verification report (64 lowercase hex characters), or `null`; always `null` for `withdraw`. |
+| `provenance.promotion.forced_reason` | Why a promotion was forced, or `null`; always `null` for `withdraw`. At most 500 characters, not blank, and without control characters (U+0000–U+001F, U+007F–U+009F), U+2028 or U+2029: the emitter's rule for the reason. |
 | `provenance.huggingface.folder` | 1–512 characters: one or more segments joined by `/`, each with the `build_id` syntax. There is no leading or trailing `/`, and no empty, `.` or `..` segment. Each file's Hugging Face path is `<folder>/<name>`, except for `releases-record`: there the folder must be `releases/<release>/<build_id>`, the folder of the build the change made current, and the file is the repo's root `releases.json`. |
 | `files[].name` | A flat file name: `[A-Za-z0-9][A-Za-z0-9._-]{0,191}`, unique within the submission. |
 | `files[].role` | One of the kind's roles below. |
@@ -155,6 +161,7 @@ recorded something it ignored.
 | | `demographics` | 0 or 1 | 64 MiB | |
 | | `parent_build_manifest` | 0 or 1 | 64 MiB | stored as a copy; no tree is built from it |
 | | `reform_validation` | 0 or 1 | 64 MiB | stored as a copy; no tree is built from it |
+| | `verification_report` | 0 or 1 | 4 MiB | stored as a copy for a release build it names; no tree is built from it |
 | `orrery-inputs` | `schema` | exactly 1 | 64 MiB | Orrery graph handler (see "Orrery graph files") |
 | | `execution_overlay` | 0 or 1; 0 only for a reconstructed schema (see "Reconstructed schemas") | 32 MiB | |
 | | `upstream` | 0 or more | 64 MiB | |
@@ -162,8 +169,15 @@ recorded something it ignored.
 | `releases-record` | `releases_record` | exactly 1 | 4 MiB | `releases-record` handler (the README's "Moving the latest when releases.json changes") |
 
 The calibration roles are the files the calibration-tree publisher reads for a
-build today, and `parent_build_manifest` and `reform_validation`, which are only
-stored as copies. The Orrery roles are the inputs the projection needs
+build today, and `parent_build_manifest`, `reform_validation` and
+`verification_report`, which are only stored as copies. A `verification_report`
+is copied only when it is Microcosm's verification report of the submitted
+release build: a JSON object whose `kind` is `microcosm_verification_report`,
+`schema_version` 1, `country` the submission's country, and `release` and
+`build` the folder's `<release>/<build>`. Any other, and a staged build's, is
+left out and the tree is still built; the result's
+`verification_report_left_out` says why (the README's "Building trees from
+submissions"). A staged build's report is kept in the staging index instead. The Orrery roles are the inputs the projection needs
 (`orrery_json_from_schema(schema, execution=overlay)`), plus the native evidence
 files that stay in private intake storage. Intake checks each file's role,
 count and size, not its name, and never reads a file, so it accepts an
@@ -251,8 +265,8 @@ A bundle gives a `calibration-diagnostics` submission when it has a
 both an `orrery_schema` and an `execution_overlay` file. No bundle holds a
 reconstructed schema (see "Reconstructed schemas"). Its other files, such
 as the dataset and its sidecars, are not submitted. The contract accepts
-`parent_build_manifest` and `reform_validation` files, which the emitter does
-not send yet.
+`parent_build_manifest`, `reform_validation` and `verification_report` files,
+and `provenance.promotion`, which the emitter does not send yet.
 
 ### The emitter's earlier Orrery publication roles
 

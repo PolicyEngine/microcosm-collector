@@ -126,6 +126,17 @@ it did, with ``CopiedReleasesRecord``'s fields. A failure leaves the run
 incomplete, so Cloud Run tries again, and the builds go on. A dry run skips
 the step and neither reads nor writes the object.
 
+**Copies of builds already stored.** After its builds, inside its lock and in
+a dry run too, a release run stores the verification report copies that the
+release builds it found ``already_stored`` lack
+(``_Reconciliation.release_source_copies``), with the backfill's copy step
+(``calibration_tree_source_copies.store_missing_source_files``) limited to
+those builds and the ``verification_report`` role: a build's own submission
+may have carried no report. A build whose copy is stored is ``complete``
+after one listing of its folder, and nothing is downloaded. Each outcome is
+yielded as a ``SourceFilesOutcome``, and the summary's ``source_files`` counts
+them. A run without an ``already_stored`` release build has no such step.
+
 **Locks.** Each kind is reconciled inside a Postgres session advisory lock of
 its own country and kind, held on one connection: an execution waits for it
 up to 15 minutes, so that one that started after an event lists Hugging Face
@@ -155,6 +166,7 @@ import sqlalchemy as sa
 from sqlalchemy.engine import Engine
 
 from telemetry_collector import calibration_tree_backfill as backfill
+from telemetry_collector import calibration_tree_source_copies as source_copies
 from telemetry_collector import staging_run_files
 from telemetry_collector.calibration_tree_backfill import (
     BUILD_KINDS,
@@ -171,6 +183,7 @@ from telemetry_collector.calibration_tree_backfill import (
     release_source,
     staging_source,
 )
+from telemetry_collector.calibration_tree_source_copies import SourceFilesOutcome
 from telemetry_collector.calibration_trees import (
     RELEASE_REPOS,
     SAFE_IDENTIFIER,
@@ -292,6 +305,9 @@ class ReconcileOutcome:
     kept_source_files: int | None = None
     #: The build's copies left as stored because they hold other bytes.
     source_file_conflicts: list[str] | None = None
+    #: Why the build's verification report was not copied, if it was left out
+    #: (``calibration_trees.verification_report_left_out``).
+    verification_report_left_out: str | None = None
     #: The stored build a run's new tree replaces, or would replace.
     replaced_build_artifact_id: str | None = None
     #: What became of a staging run's copied files.
@@ -1355,6 +1371,38 @@ class _Reconciliation:
             country=self.country, outcome=copied.outcome, copied=copied
         )
 
+    # Copies of builds already stored -----------------------------------------
+
+    def release_source_copies(
+        self, release_outcomes: Sequence[ReconcileOutcome]
+    ) -> Iterator[SourceFilesOutcome]:
+        """Store the verification report copies the release builds this run
+        found already stored lack, within the time left of the execution's
+        limit. Nothing is read without such a build."""
+
+        stored_build_ids = [
+            outcome.build_artifact_id
+            for outcome in release_outcomes
+            if outcome.kind == "release"
+            and outcome.outcome == "already_stored"
+            and outcome.build_artifact_id is not None
+        ]
+        if not stored_build_ids:
+            return
+        elapsed = self.clock() - self.started
+        yield from source_copies.store_missing_source_files(
+            reader=self.reader,
+            commands=self.commands,
+            countries=[self.country],
+            kinds=["release"],
+            build_artifact_ids=stored_build_ids,
+            # The other copied-only files stay with the operator-run backfill.
+            roles=["verification_report"],
+            dry_run=self.dry_run,
+            clock=self.clock,
+            time_limit_seconds=max(0.0, self.time_limit_seconds - elapsed),
+        )
+
     # The latest --------------------------------------------------------------
 
     def latest_skipped(self, skipped: LatestStepSkipped, reason: str) -> LatestStep:
@@ -1528,6 +1576,7 @@ class _Reconciliation:
                 ),
                 build_artifact_id=error.build_artifact_id,
                 source_file_conflicts=list(error.source_file_conflicts),
+                verification_report_left_out=error.verification_report_left_out,
             )
         except TreeRefusedError as error:
             return self.settle_plan(
@@ -1552,6 +1601,7 @@ class _Reconciliation:
             uploaded_source_files=published.uploaded_source_files,
             kept_source_files=published.kept_source_files,
             source_file_conflicts=list(published.source_file_conflicts),
+            verification_report_left_out=published.verification_report_left_out,
         )
         restored = published.restored_tree
         if restored is None:
@@ -1579,7 +1629,7 @@ def reconcile_calibration_trees(
     time_limit_seconds: float = BUILD_TIME_LIMIT_SECONDS,
     include_older_runs: bool = False,
     retry_refusals: bool | None = None,
-) -> Iterator[ReconcileOutcome | LatestStep | ReleasesRecordStep]:
+) -> Iterator[ReconcileOutcome | LatestStep | ReleasesRecordStep | SourceFilesOutcome]:
     """Reconcile ``country``'s ``kinds``, in that order, yielding each outcome.
 
     ``include_older_runs`` also covers staging runs older than
@@ -1589,9 +1639,11 @@ def reconcile_calibration_trees(
     staging step passes ``False``, so its retries don't build them again.
 
     The release kind starts with its ``ReleasesRecordStep``: ``copy_record``
-    for the country, called before the release lock is waited for. It ends
-    with its ``LatestStep``: ``follow_latest`` for the country, called after
-    the release builds and inside the release lock.
+    for the country, called before the release lock is waited for. After its
+    builds come the ``SourceFilesOutcome`` of each build found already stored
+    that the copy step looked at (``release_source_copies``), and it ends with
+    its ``LatestStep``: ``follow_latest`` for the country, called after the
+    release builds and inside the release lock.
 
     Raises ``ValueError`` for a country the collector doesn't build, a kind
     that is neither release nor staging, or staging for a country without a
@@ -1625,8 +1677,12 @@ def reconcile_calibration_trees(
         if kind == "release":
             yield reconciliation.releases_record_step()
         if dry_run:
-            yield from reconciliation.reconcile_kind(kind)
+            dry_run_outcomes: list[ReconcileOutcome] = []
+            for outcome in reconciliation.reconcile_kind(kind):
+                dry_run_outcomes.append(outcome)
+                yield outcome
             if kind == "release":
+                yield from reconciliation.release_source_copies(dry_run_outcomes)
                 yield reconciliation.latest_skipped(
                     "dry_run", "A dry run does not move the latest."
                 )
@@ -1638,6 +1694,7 @@ def reconcile_calibration_trees(
                     kind_outcomes.append(outcome)
                     yield outcome
                 if kind == "release":
+                    yield from reconciliation.release_source_copies(kind_outcomes)
                     yield reconciliation.latest_step(kind_outcomes)
         except ReconciliationLockTimeoutError as error:
             yield reconciliation.outcome(
@@ -1655,7 +1712,9 @@ def reconcile_calibration_trees(
 
 
 def summarize(
-    outcomes: Iterable[ReconcileOutcome | LatestStep | ReleasesRecordStep],
+    outcomes: Iterable[
+        ReconcileOutcome | LatestStep | ReleasesRecordStep | SourceFilesOutcome
+    ],
     *,
     country: str,
     kinds: Sequence[str],
@@ -1676,7 +1735,10 @@ def summarize(
     ``None`` for a run without releases. Neither step is counted in
     ``outcomes``. When one is incomplete, so is the run, but it adds no entry
     to ``incomplete_sources``. ``run_files``, present for a run that looked at
-    staging runs, counts what became of their copied files.
+    staging runs, counts what became of their copied files. ``source_files``
+    is the summary of the release run's copies of builds already stored
+    (``calibration_tree_source_copies.summarize``), or ``None`` for a run
+    without releases; its incomplete builds make the run incomplete too.
     """
 
     listed = list(outcomes)
@@ -1702,6 +1764,13 @@ def summarize(
         ],
         "latest": latest_steps[-1].fields() if latest_steps else None,
         "releases_record": record_steps[-1].fields() if record_steps else None,
+        "source_files": (
+            source_copies.summarize(
+                outcome for outcome in listed if isinstance(outcome, SourceFilesOutcome)
+            )
+            if "release" in kinds
+            else None
+        ),
         **({"run_files": dict(run_files)} if run_files else {}),
     }
 
