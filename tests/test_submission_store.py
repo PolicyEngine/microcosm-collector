@@ -39,7 +39,11 @@ from telemetry_collector.worker import (
     run_job,
 )
 from tests.fakes import FakeIntakeObjectStore, FakeSubmissionStore
-from tests.test_submissions import calibration_submission
+from tests.test_submissions import (
+    calibration_submission,
+    releases_record_submission,
+    withdrawal,
+)
 
 LEASE_SECONDS = 600.0
 
@@ -821,3 +825,27 @@ def test_claims_racing_recoveries_lease_the_job_once_on_postgres(
     record = current_record(postgres_store)
     assert record.job_attempts == 2
     assert record.status == "processing"
+
+
+def test_a_promotion_is_recorded_in_the_provenance(store: SubmissionStore) -> None:
+    submission = releases_record_submission()
+    submission["provenance"]["promotion"] = withdrawal()
+    request = SubmissionRequest.model_validate(submission)
+
+    record, created = store.create_submission(request, builder())
+
+    assert created is True
+    assert record.provenance == submission["provenance"]
+    assert record.provenance["promotion"] == {
+        "change": "withdraw",
+        "previous_current": withdrawal()["previous_current"],
+        "withdrawn_build": withdrawal()["withdrawn_build"],
+        "verification_report_sha256": None,
+        "forced_reason": None,
+    }
+    assert store.get_submission(record.submission_id) == record
+    # Without a promotion the recorded provenance keeps exactly its five keys.
+    plain, _ = store.create_submission(
+        SubmissionRequest.model_validate(releases_record_submission()), builder()
+    )
+    assert "promotion" not in plain.provenance

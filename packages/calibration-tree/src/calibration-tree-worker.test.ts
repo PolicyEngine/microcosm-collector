@@ -417,6 +417,36 @@ test("the worker writes a gzip copy of each original file and the tree stays the
   }
 });
 
+test("copies the verification report without changing the build ID", () => {
+  const release = goldenReleaseInputs()["uk-release"];
+  const { requestPath, inputDirectory } = releaseRequest(release);
+  const folder = `releases/${release.releaseId}`;
+  // The worker copies the report's bytes and reads none of it.
+  const report = "not parsed, so this need not be JSON";
+  addArtifacts(requestPath, inputDirectory, folder, {
+    verificationReport: { name: "verification_report.json", text: report },
+  });
+  const outputDirectory = join(temporaryDirectory(), "trees");
+
+  const run = runWorker(requestPath, outputDirectory);
+
+  expect({ exitCode: run.exitCode, stderr: run.stderr }).toEqual({ exitCode: 0, stderr: "" });
+  const summary = JSON.parse(run.stdout) as WorkerSummary;
+  const expectedTree = recorded.sources["uk-release"];
+  expect(summary.buildArtifactId).toBe(expectedTree.buildArtifactId);
+  expect(writtenTreeParts(outputDirectory)).toEqual(expectedTree.files.map((file) => file.path).sort());
+  const copy = summary.sourceFiles?.find((sourceFile) => sourceFile.file === "verificationReport");
+  const bytes = new TextEncoder().encode(report);
+  expect(copy).toMatchObject({
+    name: "verification_report.json",
+    sourcePath: `${folder}/verification_report.json`,
+    path: `calibration-tree-sources/uk/${summary.buildArtifactId}/verification_report.json.gz`,
+    sha256: sha256(bytes),
+    rawBytes: bytes.byteLength,
+  });
+  expect(new Uint8Array(gunzipSync(readFileSync(join(outputDirectory, copy!.path))))).toEqual(bytes);
+});
+
 test("a diagnostics file is copied under its fixed name, whatever the build called it", () => {
   const { requestPath } = stagingRequest();
   const request = JSON.parse(readFileSync(requestPath, "utf8")) as {

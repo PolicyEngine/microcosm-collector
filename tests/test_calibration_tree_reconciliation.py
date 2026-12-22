@@ -60,12 +60,14 @@ from tests.test_calibration_tree_backfill import (
     StandInBun,
     build_id,
     hugging_face_with,
+    release_entry,
     schema_1_run,
     sha256,
     store_manifest,
     structured_run,
     us_version_2_run,
 )
+from tests.test_calibration_tree_source_copies import SourceCopyBun
 from tests.test_submissions import calibration_submission
 
 RECONCILIATION_MODULE = "telemetry_collector.calibration_tree_reconciliation"
@@ -516,6 +518,194 @@ def test_a_build_the_store_holds_is_already_stored_with_no_further_read() -> Non
     ]
 
 
+# Verification reports ----------------------------------------------------------
+
+
+def us_report(build: str, **changes: Any) -> bytes:
+    """A verification report of ``build`` in ``US_RELEASE``."""
+
+    return json.dumps(
+        {
+            "schema_version": 1,
+            "kind": "microcosm_verification_report",
+            "country": "us",
+            "release": US_RELEASE,
+            "build": build,
+            **changes,
+        }
+    ).encode()
+
+
+def reported_build_folder(build: str, report: bytes) -> dict[str, bytes]:
+    return build_folder(US_RELEASE, build) | {
+        f"releases/{US_RELEASE}/{build}/verification_report.json": report
+    }
+
+
+def source_file_outcomes(reconciliation: Reconciliation) -> list[Any]:
+    """The source-copy step's outcomes in what the last run yielded."""
+
+    return [
+        item
+        for item in reconciliation.produced
+        if type(item).__name__ == "SourceFilesOutcome"
+    ]
+
+
+@pytest.mark.parametrize(
+    ("report", "left_out"),
+    [(us_report(CURRENT_BUILD), False), (us_report(OLDER_BUILD), True)],
+    ids=["its-own", "another-build-s"],
+)
+def test_a_release_folder_report_is_stored_with_its_tree(
+    report: bytes, left_out: bool
+) -> None:
+    reconciliation = us_release_reconciliation(
+        releases_json({CURRENT_BUILD: ("2026-11-01T12:00:00Z", False)}),
+        reported_build_folder(CURRENT_BUILD, report),
+    )
+
+    outcomes = reconciliation.run()
+
+    assert outcomes_by_source(outcomes) == [(CURRENT_ID, "built")]
+    built = reconciliation.bun.build_of(CURRENT_ID)
+    reason = outcome_of(outcomes, CURRENT_ID).to_json()["verification_report_left_out"]
+    if left_out:
+        assert "verificationReport" not in built["request"]["artifacts"]
+        assert isinstance(reason, str) and reason
+    else:
+        assert built["inputs"].get("verificationReport") == report
+        assert reason is None
+    # No build was already stored, so the copy step looks for nothing.
+    assert source_file_outcomes(reconciliation) == []
+
+
+def already_stored_older_build(
+    *, report: bytes | None = None
+) -> tuple[Reconciliation, dict[str, Any]]:
+    """A US release run whose store holds the older build's tree, built before
+    its folder held ``report``; its folder also holds a reform validation."""
+
+    reconciliation = Reconciliation(bun=SourceCopyBun())
+    folder = f"releases/{OLDER_ID}"
+    files = {
+        **reported_build_folder(OLDER_BUILD, report or us_report(OLDER_BUILD)),
+        f"{folder}/reform_validation.json": REFORM_VALIDATION,
+        **build_folder(US_RELEASE, CURRENT_BUILD),
+        "releases.json": releases_json(TWO_BUILDS),
+    }
+    at_head(reconciliation.hugging_face, US_RELEASES, files)
+    stored = release_entry(
+        OLDER_ID,
+        commit=head_commit(reconciliation.hugging_face, US_RELEASES),
+        repo=US_RELEASES,
+    )
+    reconciliation.bun.store = store_manifest("us", [stored])
+    return reconciliation, stored
+
+
+def test_an_already_stored_release_build_gets_its_missing_report_copy() -> None:
+    reconciliation, stored = already_stored_older_build()
+
+    outcomes = reconciliation.run()
+
+    assert outcomes_by_source(outcomes) == [
+        (CURRENT_ID, "built"),
+        (OLDER_ID, "already_stored"),
+    ]
+    [copied] = source_file_outcomes(reconciliation)
+    assert (copied.kind, copied.source_id) == ("release", OLDER_ID)
+    assert copied.build_artifact_id == stored["buildArtifactId"]
+    assert copied.outcome == "copied"
+    # Only the report: the build's other missing copies stay with the backfill.
+    assert copied.files == {"verification_report.json": "copied"}
+    [store] = reconciliation.bun.steps("copies store")
+    assert store["contents"] == {"verificationReport": us_report(OLDER_BUILD)}
+    events = reconciliation.bun.events
+    assert (
+        events.index("release lock taken")
+        < events.index("copies store")
+        < events.index(f"latest {CURRENT_ID}")
+        < events.index("release lock released")
+    )
+    summary = reconciliation_attribute("summarize")(
+        reconciliation.produced,
+        country="us",
+        kinds=["release"],
+        request_id=None,
+        dry_run=False,
+    )
+    assert summary["source_files"] == {
+        "outcomes": {"copied": 1},
+        "files": {"copied": 1},
+        "incomplete": False,
+        "incomplete_builds": [],
+    }
+    assert summary["incomplete"] is False
+
+
+def test_an_already_stored_release_build_with_every_copy_downloads_nothing() -> None:
+    reconciliation, stored = already_stored_older_build()
+    reconciliation.bun.copies[("us", stored["buildArtifactId"])] = {
+        "verification_report.json": us_report(OLDER_BUILD)
+    }
+
+    reconciliation.run()
+
+    [complete] = source_file_outcomes(reconciliation)
+    assert complete.outcome == "complete"
+    assert complete.files == {"verification_report.json": "stored"}
+    assert not any(
+        OLDER_BUILD in path for path in reconciliation.hugging_face.downloaded_paths()
+    )
+    assert len(reconciliation.bun.steps("copies list")) == 1
+    assert reconciliation.bun.steps("copies sources") == []
+    assert reconciliation.bun.steps("copies store") == []
+
+
+def test_an_already_stored_build_s_report_naming_another_build_is_not_copied() -> None:
+    reconciliation, _ = already_stored_older_build(report=us_report(CURRENT_BUILD))
+
+    reconciliation.run()
+
+    [outcome] = source_file_outcomes(reconciliation)
+    assert outcome.outcome == "not_copied"
+    assert outcome.files == {"verification_report.json": "left_out"}
+    assert reconciliation.bun.steps("copies store") == []
+
+
+def test_a_dry_run_says_which_report_copies_a_real_run_would_store() -> None:
+    reconciliation, _ = already_stored_older_build()
+
+    reconciliation.run(dry_run=True)
+
+    [outcome] = source_file_outcomes(reconciliation)
+    assert outcome.outcome == "would_copy"
+    assert outcome.files == {"verification_report.json": "would_copy"}
+    assert reconciliation.bun.steps("copies store") == []
+
+
+def test_a_report_copy_step_that_fails_leaves_the_run_incomplete() -> None:
+    reconciliation, _ = already_stored_older_build()
+    reconciliation.bun.copy_exits["list"] = 3
+
+    reconciliation.run()
+
+    [failed] = source_file_outcomes(reconciliation)
+    assert failed.outcome == "error"
+    assert failed.incomplete is True
+    summary = reconciliation_attribute("summarize")(
+        reconciliation.produced,
+        country="us",
+        kinds=["release"],
+        request_id=None,
+        dry_run=False,
+    )
+    assert summary["incomplete"] is True
+    # The latest still follows releases.json.
+    assert f"latest {CURRENT_ID}" in reconciliation.bun.events
+
+
 def test_a_build_s_commit_is_the_newest_last_commit_of_its_folder_s_files() -> None:
     folder = f"releases/{US_RELEASE}/{CURRENT_BUILD}"
     files = build_folder(US_RELEASE, CURRENT_BUILD)
@@ -730,6 +920,13 @@ def test_a_release_run_s_summary_reports_its_latest_step() -> None:
         "incomplete_sources": [],
         "latest": step.to_json()["latest"],
         "releases_record": None,
+        # No build was already stored, so no report copy was looked for.
+        "source_files": {
+            "outcomes": {},
+            "files": {},
+            "incomplete": False,
+            "incomplete_builds": [],
+        },
     }
 
 
@@ -1162,6 +1359,7 @@ def test_a_staging_run_has_no_latest_step() -> None:
         outcomes, country="us", kinds=["staging"], request_id=None, dry_run=False
     )
     assert summary["latest"] is None
+    assert summary["source_files"] is None
 
 
 # Staging runs ------------------------------------------------------------------
