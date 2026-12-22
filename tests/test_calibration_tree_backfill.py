@@ -1649,7 +1649,7 @@ def test_a_receipt_naming_another_run_repo_or_prefix_is_unbuildable(
     )
 
 
-def staged_dataset_receipt_naming(repo: str, *, revision: str = BUNDLE_COMMIT) -> bytes:
+def staged_dataset_receipt_naming(repo: Any, *, revision: str = BUNDLE_COMMIT) -> bytes:
     """A US run's receipt for a bundle staged to ``repo`` at ``revision``."""
 
     return json.dumps(
@@ -1726,6 +1726,30 @@ def test_a_receipt_naming_another_repo_is_refused(named_repo: str) -> None:
     assert all(
         named_repo not in request.url.path for request in backfill.hugging_face.requests
     )
+
+
+@pytest.mark.parametrize(
+    "named_repo",
+    [[US_STAGING], {"name": US_STAGING}, None],
+    ids=["a-list", "an-object", "null"],
+)
+def test_a_receipt_whose_repo_is_not_a_string_is_refused(named_repo: Any) -> None:
+    backfill = us_backfill(
+        [staging_entry(RUN_ID)],
+        files={
+            (US_STAGING, STAGING_COMMIT): structured_run(
+                RUN_ID, {"staged_dataset": staged_dataset_receipt_naming(named_repo)}
+            ),
+            (US_STAGING, BUNDLE_COMMIT): {
+                f"staged/{RUN_ID}/calibration_diagnostics.json": DIAGNOSTICS
+            },
+        },
+    )
+
+    [outcome] = backfill.run()
+
+    assert outcome.outcome == "unbuildable"
+    assert "release repo or its staging repo" in (outcome.reason or "")
 
 
 def test_staging_source_reads_a_bundle_in_the_staging_repo() -> None:

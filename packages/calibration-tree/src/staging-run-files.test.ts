@@ -902,12 +902,33 @@ test.each([
   ["with fractions of a second", "2027-01-20T00:00:00.000Z"],
   ["a date alone", "2027-01-20"],
   ["no time at all", "2027-13-01T00:00:00Z"],
+  ["on a day its month doesn't have", "2027-02-30T00:00:00Z"],
   ["a number", 1789862400],
 ])("summarises a staged bundle: an expires_at %s is not a UTC time", async (_case, value) => {
   const { summary, problem } = await summarised(bundleFiles(stagedManifest(null, { expires_at: value }), null));
 
   expect(problem).toBe("expires_at is not a UTC time");
   expect(summary).toEqual(ALL_NULL);
+});
+
+test.each([
+  ["staged_manifest.json", "staged_manifest.json is too large to copy", ALL_NULL],
+  ["verification_report.json", "verification_report.json is too large to copy", REPORT_NULL],
+])("summarises a staged bundle: a %s too large to copy is named", async (name, expected, summary) => {
+  const loaded = (await runFiles()) as Record<string, unknown>;
+  const stagedBundleSummary = loaded.stagedBundleSummary as (
+    runId: string,
+    files: Map<string, Uint8Array>,
+    omittedFiles: string[],
+  ) => { summary: Record<string, unknown>; problem: string | null };
+  const report = jsonBytes(verificationReport());
+  const files = bundleFiles(stagedManifest(report), report);
+  files.delete(name);
+
+  const summarisedBundle = stagedBundleSummary(BUNDLE, files, [name]);
+
+  expect(summarisedBundle.problem).toBe(expected);
+  expect(summarisedBundle.summary).toEqual(summary);
 });
 
 test("summarises a staged bundle: no verification_report.json is no problem", async () => {

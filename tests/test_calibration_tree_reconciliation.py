@@ -2393,6 +2393,20 @@ def test_a_staged_bundle_and_a_run_folder_of_the_same_id_have_one_tree() -> None
     assert field_of(outcome, "staged_bundle_files") == "copied"
 
 
+def test_a_staged_bundle_listed_without_a_last_commit_is_an_incomplete_error() -> None:
+    reconciliation = us_staging_reconciliation(staged_bundle(BUNDLE_ID))
+    dataset = reconciliation.hugging_face.datasets[US_STAGING]
+    dataset.last_commits[f"staged/{BUNDLE_ID}"] = None
+
+    outcomes = reconciliation.run(kinds=["staging"])
+
+    outcome = outcome_of(outcomes, BUNDLE_ID)
+    assert (outcome.outcome, outcome.incomplete) == ("error", True)
+    assert f"no last commit for staged/{BUNDLE_ID}" in outcome.reason
+    assert copied_staged_bundles(reconciliation) == []
+    assert reconciliation.bun.steps("build") == []
+
+
 def test_a_staged_bundle_a_submission_is_still_processing_is_skipped() -> None:
     reconciliation = us_bundle_reconciliation(staged_bundle(BUNDLE_ID))
     reconciliation.submissions.folders.add(("us", f"staged/{BUNDLE_ID}"))
