@@ -1,8 +1,10 @@
 """An inventory of past Microcosm builds, made on demand and never stored.
 
 Past builds come from two places: the folders staged under ``staged/<run_id>/``
-in each country's Hugging Face release dataset (``RELEASE_REPOS``), and the
-collector's recorded runs (``telemetry_runs``). Each build is classed by the
+in each country's Hugging Face release dataset (``RELEASE_REPOS``) and staging
+repo (``STAGING_REPOS``), and the collector's recorded runs
+(``telemetry_runs``). A run ID staged in both repos is listed once, from the
+release dataset. Each build is classed by the
 Microcosm commit that made it. Its folder's ``staged_manifest.json`` records it
 as ``summary.git_commit``, which Microcosm copies from the build manifest's
 ``git rev-parse HEAD``. The build's emitter (the microcosm-emitter package)
@@ -37,7 +39,7 @@ import httpx
 from sqlalchemy import and_, select
 from sqlalchemy.engine import Engine
 
-from telemetry_collector.calibration_trees import RELEASE_REPOS
+from telemetry_collector.calibration_trees import RELEASE_REPOS, STAGING_REPOS
 from telemetry_collector.database import TelemetryEvent, TelemetryRun
 from telemetry_collector.huggingface_read import HuggingFaceReader
 
@@ -447,13 +449,21 @@ def list_past_builds(
     *,
     clock: Callable[[], datetime] = lambda: datetime.now(UTC),
     release_datasets: Mapping[str, str] = RELEASE_REPOS,
+    staging_datasets: Mapping[str, str] = STAGING_REPOS,
 ) -> PastBuildInventory:
-    """List every staged folder and recorded run as one past build each."""
+    """List every staged folder and recorded run as one past build each.
+
+    The release datasets are read first, so a run ID staged in a release
+    dataset and a staging repo is the release dataset's folder.
+    """
 
     created_at = clock().isoformat()
     dataset_revisions: dict[str, str] = {}
     folders: dict[str, _StagedFolder] = {}
-    for country_code, dataset in release_datasets.items():
+    for country_code, dataset in [
+        *release_datasets.items(),
+        *staging_datasets.items(),
+    ]:
         revision = reader.head_commit(dataset)
         dataset_revisions[dataset] = revision
         for folder in _staged_folders(reader, country_code, dataset, revision):

@@ -648,6 +648,30 @@ def test_a_stored_staged_bundle_gets_a_copy_of_its_diagnostics() -> None:
     assert outcome.files == {"calibration_diagnostics.json": "copied"}
 
 
+def test_a_stored_staged_bundle_in_the_staging_repo_gets_a_copy_of_its_diagnostics() -> (
+    None
+):
+    entry = staging_entry(RUN_ID, repo=US_STAGING, commit=STAGING_COMMIT)
+    copies = Copies(
+        hugging_face=hugging_face_with(
+            {
+                (US_STAGING, STAGING_COMMIT): {
+                    f"staged/{RUN_ID}/calibration_diagnostics.json": DIAGNOSTICS
+                }
+            }
+        )
+    )
+    copies.bun.store = store_manifest("us", [entry])
+    copies.bun.tree_sources[entry["buildArtifactId"]] = recorded(
+        f"staged/{RUN_ID}", RELEASE_CONTENTS, ["calibrationDiagnostics"]
+    )
+
+    [outcome] = copies.run()
+
+    assert outcome.outcome == "copied"
+    assert outcome.files == {"calibration_diagnostics.json": "copied"}
+
+
 def test_a_tree_file_over_the_size_limit_is_too_large_and_never_downloaded(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

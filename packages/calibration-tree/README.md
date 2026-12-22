@@ -93,11 +93,13 @@ writer stored it.
 ## Copies of staging run files
 
 The collector's webhook-queued job and backfill keep private copies of the files
-the dashboard reads for staging runs:
+the dashboard reads for staging runs and for the staged bundles in a country's
+staging repo:
 
 ```text
 staging-run-files/<country>/index.json
 staging-run-files/<country>/runs/<run ID>/<SHA-256 of the file>.gz
+staging-run-files/<country>/staged/<run ID>/<SHA-256 of the file>.gz
 ```
 
 `src/staging-run-files.ts` reads them. `loadCopiedStagingRuns` returns the shape
@@ -124,6 +126,18 @@ its run manifest, or its progress when it has no run manifest, is version 2 or l
 copy only when its digest is the SHA-256 the manifest declares, and gives the run no
 reform validation otherwise; a structured run never gets a top-level copy. A reader that
 knows fewer names reads an index whose `files` list more, without those files.
+
+The index's `stagedBundles` holds a record for each staged bundle
+(`StagedBundleRecord`), by run ID and apart from a run of the same ID: copies of its
+`staged_manifest.json` and `verification_report.json` (`STAGED_BUNDLE_FILE_NAMES`,
+stored at `stagedBundleFilePath`), the date of its folder's last commit (`stagedAt`),
+and their summary (`StagedBundleSummary`): the report's `verdict`, `releaseCandidate`,
+`release`, `build`, each group's `mode` and `blocking` checks, and the staged
+manifest's `expiresAt`. `stagedBundleSummary(runId, files, omittedFiles)` computes it,
+with a `problem` saying why the files can't be read as the summary needs. A bundle
+staged before verification reports existed has no report, and its report fields are
+`null` without a problem. An index written before 0.1.11 has no `stagedBundles` and
+reads with an empty one.
 
 The copies hold what the run's files say. Read an unfinished run's current status
 from telemetry. `src/staging-run-files-command.ts` is the command the collector
