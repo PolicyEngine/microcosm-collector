@@ -633,7 +633,8 @@ class _Reconciliation:
         )
 
     def record_tree_checks(self) -> Iterator[ReconcileOutcome]:
-        """Keep this execution's settled tree results in the runs' copies."""
+        """Keep this execution's settled tree results, and the folders found
+        removed, in the index records of the runs and staged bundles."""
 
         if self.dry_run or not (
             self.tree_checks
@@ -660,7 +661,8 @@ class _Reconciliation:
                 "error",
                 hf_repo=repo,
                 reason=(
-                    f"The runs' tree results could not be recorded: {_described(error)}"
+                    "The tree results of the runs and staged bundles could not be "
+                    f"recorded: {_described(error)}"
                 ),
                 incomplete=True,
             )

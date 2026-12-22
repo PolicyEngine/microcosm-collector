@@ -908,12 +908,14 @@ def _receipt_source(
     # it has one, its staging repo. The key is Microcosm's own field name; the
     # collector's vocabulary test allows the word only in this exact expression.
     bundle_repo = delivery.get("repository")
-    if bundle_repo not in _staged_bundle_repos(entry.country):
+    # A value that isn't a string, such as a list, can't be looked up in a set.
+    if not isinstance(bundle_repo, str) or bundle_repo not in _staged_bundle_repos(
+        entry.country
+    ):
         raise SourceUnbuildableError(
             f"Run {run_id}'s staged dataset receipt names a repo that is not "
             f"{entry.country.upper()}'s release repo or its staging repo."
         )
-    assert isinstance(bundle_repo, str)
     if delivery.get("prefix") != f"staged/{run_id}":
         raise SourceUnbuildableError(
             f"Run {run_id}'s staged dataset receipt's prefix is not staged/{run_id}."

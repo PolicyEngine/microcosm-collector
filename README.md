@@ -1369,9 +1369,11 @@ time, and later code that rebuilds documents calls the same function.
 **What it lists.** One entry per build, from two places, joined by run ID:
 
 - **Staged folders:** every `staged/<run_id>/` folder in each country's
-  release dataset (`RELEASE_REPOS`), read with the collector's Hugging Face
-  read token. Each dataset is read at the commit its `main` points at when the
-  inventory starts, and the inventory records that revision.
+  release dataset (`RELEASE_REPOS`) and staging repo (`STAGING_REPOS`), read
+  with the collector's Hugging Face read token. Each dataset is read at the
+  commit its `main` points at when the inventory starts, and the inventory
+  records that revision. The release datasets are read first, so a run ID
+  staged in both is listed once, from its release dataset.
 - **Recorded runs:** every run in `telemetry_runs`. A run with no staged
   folder is listed with nothing to rebuild from Hugging Face. Microcosm
   registers UK runs as `GB`; the inventory calls the country `uk`, as
@@ -2076,9 +2078,9 @@ follows no redirect.
     `staged/<id>/calibration_diagnostics.json` or its single
     `<dataset>.diagnostics.json`. A staging repo entry with both folders is
     read from its run folder.
-  A staging build's tree is built from its diagnostics (and, from the
-  staging repo, its build and release manifests) only, as the tree worker
-  builds a staged bundle's.
+  A staging build's tree is built from its diagnostics (and, for a run
+  folder, its build and release manifests) only, as the tree worker builds a
+  staged bundle's.
 
 Each tree records the entry's release ID or run, label, repo, commit and
 `createdAt`, so a release build gets production's build ID and index. Two
@@ -2087,13 +2089,13 @@ limits follow:
   of its source files, where the GitHub Actions publisher hashes 7. So links
   or stored comparisons that carry an old staging build ID don't carry over.
 - A staging build whose diagnostics are in a staged bundle reached through
-  its run's `staged_dataset` receipt has them read from the country's release
-  repo at the receipt's revision, but its tree names the staging repo and
-  commit (production's entry's) for them, because the worker's request gives
-  each file only a path. Production's tree for the same run names their own
-  repo and commit, the release repo and the receipt's revision. So that
-  backfilled tree's provenance names a path that isn't in the repo and commit
-  it names.
+  its run's `staged_dataset` receipt has them read from the repo the receipt
+  names (the country's release repo or its staging repo) at the receipt's
+  revision, but its tree names the staging repo and commit (production's
+  entry's) for them, because the worker's request gives each file only a
+  path. Production's tree for the same run names their own repo and commit,
+  the receipt's repo and revision. So that backfilled tree's provenance names
+  a repo and commit that its diagnostics were not read from.
 
 **The latest build.** Only the entry production's
 `latestReleaseBuildArtifactId` names asks to become its country's latest, and
@@ -2564,8 +2566,9 @@ in `outcomes`, and a step that failed and may be tried again makes
 run's document also has `run_files`, what became of its copies (`copied`,
 `unchanged`, `would_copy`, `deferred` or `error`, the last two leaving the run
 incomplete), `copied_run_files` and `run_files_reason`, and the summary's
-`run_files` counts those results. A staged bundle's document has the same for
-its two files in `staged_bundle_files`, `copied_staged_bundle_files` and
+`run_files` counts those results. The document of a staged bundle, or of a run
+with a staged bundle of the same ID, has the same for the bundle's two files in
+`staged_bundle_files`, `copied_staged_bundle_files` and
 `staged_bundle_files_reason`, counted in the summary's `staged_bundle_files`.
 `replaced_build_artifact_id` names the stored tree a new one replaced.
 
