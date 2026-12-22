@@ -28,12 +28,13 @@ continues.
 releaseId>/`` at its commit: ``calibration_diagnostics.json``, and
 ``build_manifest.json``, ``release_manifest.json`` and ``demographics.json``
 when the folder lists them (null otherwise, as the GitHub Actions
-publisher's optional reads are). ``parent_build_manifest.json`` and
-``reform_validation.json`` are read too when a release folder or a schema-1
-run's folder lists them, or a structured run declares them, unless one is over
-``MAX_COPIED_FILE_BYTES``, including a run whose
-diagnostics come from its staged bundle; the tree worker only stores copies of
-those two. A run is structured when its run manifest, or its progress when it
+publisher's optional reads are). ``parent_build_manifest.json``,
+``reform_validation.json`` and ``verification_report.json`` are read too when
+a release folder or a schema-1 run's folder lists them, or a structured run
+declares them, unless one is over its role's limit in ``ROLE_RULES``,
+including a run whose diagnostics come from its staged bundle; the tree worker
+only stores copies of those three, and a verification report only for a
+release build it names (``calibration_trees.verification_report_left_out``). A run is structured when its run manifest, or its progress when it
 has no run manifest, is schema 2 or later. A staging build follows only the rules of the tree
 package's staging readers that locate its files:
 
@@ -178,8 +179,10 @@ PRODUCTION_MANIFEST_TIME_LIMIT_SECONDS: Final = 2 * PRODUCTION_MANIFEST_TIMEOUT_
 #: downloaded file, the build (the largest known diagnostics, 128.7 MB, peaked
 #: at 3.5 GB) and the written parts.
 MAX_SOURCE_FILE_BYTES: Final = 256 * 1024 * 1024
-#: The largest file only copied, the limit a submission's role has. A larger
-#: one is left out, so it never stops the build's tree.
+#: The largest staging run file the catch-up copies for the dashboard
+#: (``calibration_tree_reconciliation.downloaded_run``): the 64 MiB of a
+#: submission's copied roles. A build's copied files each take their own
+#: role's limit (``_copied_file_limit``).
 MAX_COPIED_FILE_BYTES: Final = ROLE_RULES["calibration-diagnostics"][
     "reform_validation"
 ].maximum_file_bytes
@@ -200,8 +203,18 @@ _PUBLICATION_TIME: Final = re.compile(
 _COPIED_FILES: Final = (
     ("parent_build_manifest", "parent_build_manifest.json"),
     ("reform_validation", "reform_validation.json"),
+    ("verification_report", "verification_report.json"),
 )
 _COPIED_ROLES: Final = frozenset(role for role, _ in _COPIED_FILES)
+
+
+def _copied_file_limit(role: str) -> int:
+    """The largest file of a copied role: the limit its submission role has. A
+    larger one is left out, so it never stops the build's tree."""
+
+    return ROLE_RULES["calibration-diagnostics"][role].maximum_file_bytes
+
+
 _RELEASE_FILES: Final = (
     ("calibration_diagnostics", "calibration_diagnostics.json"),
     ("build_manifest", "build_manifest.json"),
@@ -252,6 +265,9 @@ class BackfillOutcome:
     kept_source_files: int | None = None
     #: The build's copies left as stored because they hold other bytes.
     source_file_conflicts: list[str] | None = None
+    #: Why the build's verification report was not copied, if it was left out
+    #: (``calibration_trees.verification_report_left_out``).
+    verification_report_left_out: str | None = None
     #: Whether this build is the store's latest now: as its publication
     #: reported, or, for an entry the store already holds and that was not
     #: published again, as the store's manifest says once this run's own
@@ -652,7 +668,7 @@ def _listed_source_files(
         role: SourceFile(entry.hf_repo, entry.hf_commit, listed[name])
         for role, name in named_files
         if name in listed
-        and (role not in _COPIED_ROLES or listed[name].size <= MAX_COPIED_FILE_BYTES)
+        and (role not in _COPIED_ROLES or listed[name].size <= _copied_file_limit(role))
     }
 
 
@@ -802,7 +818,7 @@ def _run_source_files(
             listed = listings.folder(entry.hf_repo, entry.hf_commit, run_folder).get(
                 name
             )
-        if listed is None or (copied and listed.size > MAX_COPIED_FILE_BYTES):
+        if listed is None or (copied and listed.size > _copied_file_limit(role)):
             continue
         files[role] = SourceFile(
             entry.hf_repo, entry.hf_commit, listed, declared_sha256
@@ -1277,6 +1293,7 @@ class _Backfill:
             uploaded_source_files=published.uploaded_source_files,
             kept_source_files=published.kept_source_files,
             source_file_conflicts=list(published.source_file_conflicts),
+            verification_report_left_out=published.verification_report_left_out,
             made_latest=published.made_latest,
         )
 

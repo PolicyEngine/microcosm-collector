@@ -16,9 +16,12 @@ at a time. ``build_and_publish`` is that build and publication, shared with
 the backfill (``telemetry_collector.calibration_tree_backfill``), which asks
 for the latest from production's manifest rather than from ``releases.json``.
 The worker also writes a gzip copy of each of the build's original files, the
-two the tree is not built from (``parent_build_manifest`` and
-``reform_validation``) included, and the publication uploads the copies before
-the tree's parts and manifest entry.
+three the tree is not built from (``parent_build_manifest``,
+``reform_validation`` and ``verification_report``) included, and the
+publication uploads the copies before the tree's parts and manifest entry. A
+verification report is copied only for a release build it names
+(``verification_report_left_out``); otherwise the tree is built without it,
+and the result says why.
 
 The tree's files and provenance come from the submission. The publication
 time recorded in the tree is the submission's ``accepted_at``, so
@@ -131,6 +134,10 @@ MANIFEST_READ_SCRIPT = PACKAGE_DIRECTORY / "src" / "calibration-tree-manifest-re
 RELEASES_RECORD_COPY_SCRIPT = (
     PACKAGE_DIRECTORY / "src" / "calibration-tree-releases-record-copy.ts"
 )
+#: Writes a release build's promotion record beside the stored releases.json copy.
+PROMOTION_RECORD_SCRIPT = (
+    PACKAGE_DIRECTORY / "src" / "calibration-tree-promotion-records.ts"
+)
 
 #: The worker job's setting: the read-write token of this environment's
 #: calibration tree Blob store, a Secret Manager secret.
@@ -204,7 +211,18 @@ _ARTIFACTS = {
 _COPIED_ARTIFACTS = {
     "parent_build_manifest": "parentBuildManifest",
     "reform_validation": "reformValidation",
+    "verification_report": "verificationReport",
 }
+#: The ``kind`` and ``schema_version`` of the verification report the
+#: collector copies: Microcosm's ``VerificationReportV1``.
+VERIFICATION_REPORT_KIND = "microcosm_verification_report"
+VERIFICATION_REPORT_SCHEMA_VERSION = 1
+#: Why a staged build's report is never copied beside its tree.
+STAGED_REPORT_LEFT_OUT = (
+    "a staged build's report is kept in the staging index, beside its staged manifest"
+)
+#: Why the report of a build stored under a release tag alone is not copied.
+NO_RELEASE_FOLDER = "the build has no release folder"
 
 
 @dataclass(frozen=True)
@@ -351,6 +369,61 @@ def worker_request(plan: TreeBuildPlan, files: Mapping[str, Path]) -> dict[str, 
         "releaseDirectory": plan.release_directory or plan.release_id,
         **shared,
     }
+
+
+def verification_report_left_out_by_plan(plan: TreeBuildPlan) -> str | None:
+    """Why no verification report of ``plan``'s build is copied, whatever the
+    report says: a staged build's is kept in the staging index, and a build
+    stored under a release tag alone has no release folder to name."""
+
+    if plan.kind == "staging":
+        return STAGED_REPORT_LEFT_OUT
+    if "/" not in (plan.release_id or ""):
+        return NO_RELEASE_FOLDER
+    return None
+
+
+def verification_report_left_out(plan: TreeBuildPlan, content: bytes) -> str | None:
+    """Why ``content``, a build's verification report, is not copied beside
+    ``plan``'s tree, or ``None`` when it may be.
+
+    A staged build's report never is: the staging index keeps it, beside its
+    staged manifest. A release build's report is copied only when it is a JSON
+    object whose ``kind`` and ``schema_version`` are the report's, whose
+    ``country`` is the plan's (in either case), and whose ``release`` and
+    ``build`` are the two parts of the plan's ``<release>/<build>``. A reason
+    names only the build's own values, never text from the report.
+    """
+
+    by_plan = verification_report_left_out_by_plan(plan)
+    if by_plan is not None:
+        return by_plan
+    release, _, build = (plan.release_id or "").partition("/")
+    try:
+        report = json.loads(content)
+    except (ValueError, RecursionError):
+        return "the report is not a JSON document"
+    if not isinstance(report, dict):
+        return "the report is not a JSON object"
+    if report.get("kind") != VERIFICATION_REPORT_KIND:
+        return f"the report's kind is not {VERIFICATION_REPORT_KIND}"
+    schema_version = report.get("schema_version")
+    if (
+        isinstance(schema_version, bool)
+        or not isinstance(schema_version, int)
+        or schema_version != VERIFICATION_REPORT_SCHEMA_VERSION
+    ):
+        return (
+            f"the report's schema_version is not {VERIFICATION_REPORT_SCHEMA_VERSION}"
+        )
+    country = report.get("country")
+    if not isinstance(country, str) or country.lower() != plan.country.lower():
+        return f"the report does not name country {plan.country.upper()}"
+    if report.get("release") != release:
+        return f"the report does not name release {release}"
+    if report.get("build") != build:
+        return f"the report does not name build {build}"
+    return None
 
 
 # releases.json ----------------------------------------------------------------
@@ -544,10 +617,13 @@ class TreeAlreadyStoredError(TreeRefusedError):
         build_artifact_id: str,
         submitted_build_artifact_id: str,
         source_file_conflicts: Sequence[str] = (),
+        verification_report_left_out: str | None = None,
     ) -> None:
         super().__init__(message, source_file_conflicts=source_file_conflicts)
         self.build_artifact_id = build_artifact_id
         self.submitted_build_artifact_id = submitted_build_artifact_id
+        #: Why this build's verification report was left out, if it was.
+        self.verification_report_left_out = verification_report_left_out
 
 
 def stored_tree_of(
@@ -693,6 +769,9 @@ class PublishedTree:
     #: What a stored tree used instead of this build's records: its
     #: ``hfCommitSha``, ``createdAt`` and ``label``.
     restored_tree: Mapping[str, Any] | None = None
+    #: Why the build's verification report was not copied, if it was left out
+    #: (``verification_report_left_out``).
+    verification_report_left_out: str | None = None
 
 
 def build_and_publish(
@@ -730,8 +809,25 @@ def build_and_publish(
     fails raises as it does (``CalibrationTreeCommandError``, or
     ``subprocess.TimeoutExpired`` or ``OSError``), as it can't tell, so an
     attempt is tried again.
+
+    A ``verification_report`` in ``files`` is read first: one
+    ``verification_report_left_out`` gives a reason for is left out of the
+    worker's request, and so of the copies, and the reason is carried in
+    ``PublishedTree`` and ``TreeAlreadyStoredError``.
     """
 
+    report_left_out = None
+    report = files.get("verification_report")
+    if report is not None:
+        report_left_out = verification_report_left_out_by_plan(
+            plan
+        ) or verification_report_left_out(plan, report.read_bytes())
+        if report_left_out is not None:
+            files = {
+                role: path
+                for role, path in files.items()
+                if role != "verification_report"
+            }
     request_path = directory / "request.json"
     request_path.write_text(json.dumps(worker_request(plan, files)), encoding="utf-8")
     bundle_directory = directory / "trees"
@@ -792,6 +888,7 @@ def build_and_publish(
                     build_artifact_id=stored_id,
                     submitted_build_artifact_id=submitted_id,
                     source_file_conflicts=conflicts,
+                    verification_report_left_out=report_left_out,
                 )
         raise TreeRefusedError(message, source_file_conflicts=conflicts)
     if published.returncode != 0:
@@ -811,6 +908,7 @@ def build_and_publish(
         made_latest=answer["madeLatest"],
         latest_decision=latest,
         restored_tree=answer.get("restoredTree"),
+        verification_report_left_out=report_left_out,
     )
 
 
@@ -841,6 +939,12 @@ def _conflict_fields(conflicts: Sequence[str]) -> dict[str, list[str]]:
     """A job result's record of the copies stored with other bytes, if any."""
 
     return {"source_file_conflicts": list(conflicts)} if conflicts else {}
+
+
+def _left_out_fields(reason: str | None) -> dict[str, str]:
+    """A job result's record of why the verification report was left out, if it was."""
+
+    return {} if reason is None else {"verification_report_left_out": reason}
 
 
 def _refusal_message(error: TreeRefusedError) -> str:
@@ -928,6 +1032,7 @@ def calibration_tree_handler(
                     "already_stored": True,
                     "made_latest": False,
                     **_conflict_fields(error.source_file_conflicts),
+                    **_left_out_fields(error.verification_report_left_out),
                 }
             except TreeRefusedError as error:
                 raise SubmissionRejectedError(
@@ -943,6 +1048,7 @@ def calibration_tree_handler(
             "kept_source_files": published.kept_source_files,
             "made_latest": published.made_latest,
             **_conflict_fields(published.source_file_conflicts),
+            **_left_out_fields(published.verification_report_left_out),
         }
         latest = published.latest_decision
         if latest.skipped is not None:
@@ -973,6 +1079,9 @@ class LatestMovePlan:
     #: The release and build the submitted change made current.
     release: str
     build: str
+    #: The build the change withdrew, when its ``provenance.promotion`` is a
+    #: ``withdraw``.
+    withdrawn_build: str | None = None
 
 
 def plan_latest_move(
@@ -995,32 +1104,46 @@ def plan_latest_move(
             "repo_not_registered",
             f"{repo} is not the repo {country.upper()} releases are published to.",
         )
+    promotion = provenance.get("promotion")
     return LatestMovePlan(
         country=country,
         hf_repo=repo,
         release=provenance["release"],
         build=provenance["build_id"],
+        withdrawn_build=None if promotion is None else promotion["withdrawn_build"],
     )
 
 
 def check_submitted_record(plan: LatestMovePlan, content: bytes) -> None:
-    """Reject a submitted releases.json that doesn't make the plan's build current.
+    """Reject a submitted releases.json that doesn't record the plan's change.
 
     The record must pass the rules and name the build as its release's
-    current build; the release need not be the default one.
+    current build; the release need not be the default one. A withdrawal's
+    withdrawn build must be listed as withdrawn in that release.
     """
 
     try:
-        currents = releases_record_currents(content)
+        record = parse_releases_record(content)
     except ReleasesRecordRefusedError as error:
         raise SubmissionRejectedError(
             "releases_record_refused", shortened_message(str(error))
         ) from error
-    if currents.current_builds.get(plan.release) != plan.build:
+    if record.current_builds.get(plan.release) != plan.build:
         raise SubmissionRejectedError(
             "provenance_mismatch",
             f"The submitted {RELEASES_RECORD_PATH} does not name {plan.build} as "
             f"the current build of {plan.release}.",
+        )
+    if plan.withdrawn_build is not None and not any(
+        build.release == plan.release
+        and build.build == plan.withdrawn_build
+        and build.withdrawn
+        for build in record.builds
+    ):
+        raise SubmissionRejectedError(
+            "provenance_mismatch",
+            f"The submitted {RELEASES_RECORD_PATH} does not list "
+            f"{plan.withdrawn_build} of {plan.release} as withdrawn.",
         )
 
 
@@ -1361,6 +1484,82 @@ def copy_releases_record(
     )
 
 
+@dataclass(frozen=True)
+class WrittenPromotionRecord:
+    """What the promotion record command did with a submission's promotion."""
+
+    #: ``stored`` (the build's first record), ``replaced`` (an earlier
+    #: submission's record) or ``kept`` (a record accepted later stays).
+    outcome: Literal["stored", "replaced", "kept"]
+    path: str
+
+    def result(self) -> dict[str, str]:
+        return {"outcome": self.outcome, "path": self.path}
+
+
+def store_promotion_record(
+    plan: LatestMovePlan,
+    submission: SubmissionRecord,
+    *,
+    blob_token: str,
+    bun: str = "bun",
+    run_command: CommandRunner = run_bun,
+) -> WrittenPromotionRecord:
+    """Store ``submission``'s ``provenance.promotion`` in the tree store.
+
+    The record goes to ``calibration-tree-sources/<country>/promotions/
+    <release>/<build>.json``, beside the stored releases.json copy, under the
+    build the change is about: the withdrawn build for a ``withdraw``, else
+    the build made current. The package's command keeps the record of the
+    submission accepted last, so reprocessing an older submission never
+    replaces a newer change's record. Raises ``CalibrationTreeCommandError``
+    when the command fails, runs out of time or cannot start.
+    """
+
+    provenance = submission.provenance
+    promotion = provenance["promotion"]
+    build = plan.withdrawn_build if promotion["change"] == "withdraw" else plan.build
+    request = {
+        "country": plan.country,
+        "release": plan.release,
+        "build": build,
+        "submissionId": submission.submission_id,
+        "acceptedAt": _accepted_at(submission),
+        "hfRepo": plan.hf_repo,
+        # The commit that wrote the submitted releases.json.
+        "hfCommitSha": provenance["huggingface"]["commit"],
+        "promotion": promotion,
+    }
+    with tempfile.TemporaryDirectory(
+        prefix="calibration-tree-promotion-record-"
+    ) as directory:
+        request_path = Path(directory) / "promotion-record.json"
+        request_path.write_text(json.dumps(request), encoding="utf-8")
+        try:
+            completed = run_command(
+                [bun, "run", str(PROMOTION_RECORD_SCRIPT), "write", str(request_path)],
+                _publication_environment(blob_token),
+                RELEASES_RECORD_COPY_TIMEOUT_SECONDS,
+            )
+        except (subprocess.TimeoutExpired, OSError) as error:
+            raise CalibrationTreeCommandError(
+                f"The promotion record command did not finish: {error}"
+            ) from error
+    if completed.returncode != 0:
+        raise CalibrationTreeCommandError(
+            f"The promotion record command exited with {completed.returncode}: "
+            f"{shortened_message(completed.stderr)}"
+        )
+    answer = _answer(completed, "promotion record")
+    outcome = answer.get("outcome")
+    path = answer.get("path")
+    if outcome not in {"stored", "replaced", "kept"} or not isinstance(path, str):
+        raise CalibrationTreeCommandError(
+            "The promotion record command printed no outcome and path."
+        )
+    return WrittenPromotionRecord(outcome=outcome, path=path)
+
+
 def calibration_tree_latest_handler(
     *,
     blob_token: str,
@@ -1386,6 +1585,10 @@ def calibration_tree_latest_handler(
     without waiting for the reconcile command. Any failure fails the attempt,
     so it runs again. When both steps fail, the attempt reports the latest's
     failure.
+
+    A submission whose provenance names a ``promotion`` has it stored first,
+    once the submitted record is checked (``store_promotion_record``), and
+    its result names the stored record (``promotion_record``).
     """
 
     def move_latest(context: JobContext) -> dict[str, Any]:
@@ -1398,6 +1601,17 @@ def calibration_tree_latest_handler(
             }
         [record_file] = context.files("releases_record")
         check_submitted_record(plan, b"".join(context.read_chunks(record_file["name"])))
+        promotion_record = (
+            None
+            if context.submission.provenance.get("promotion") is None
+            else store_promotion_record(
+                plan,
+                context.submission,
+                blob_token=blob_token,
+                bun=bun,
+                run_command=run_command,
+            )
+        )
         copy_record = partial(
             copy_releases_record,
             plan.country,
@@ -1426,6 +1640,11 @@ def calibration_tree_latest_handler(
             "processed_by": LATEST_HANDLER,
             **followed.result(),
             "releases_record": copied.result(),
+            **(
+                {}
+                if promotion_record is None
+                else {"promotion_record": promotion_record.result()}
+            ),
         }
 
     return move_latest

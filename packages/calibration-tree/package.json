@@ -32,6 +32,7 @@
     "./calibration-tree-latest": "./src/calibration-tree-latest.ts",
     "./calibration-tree-manifest": "./src/calibration-tree-manifest.ts",
     "./calibration-tree-manifest-read": "./src/calibration-tree-manifest-read.ts",
+    "./calibration-tree-promotion-records": "./src/calibration-tree-promotion-records.ts",
     "./calibration-tree-publication": "./src/calibration-tree-publication.ts",
     "./calibration-tree-releases-record": "./src/calibration-tree-releases-record.ts",
     "./calibration-tree-releases-record-copy": "./src/calibration-tree-releases-record-copy.ts",
@@ -75,6 +76,7 @@
     "manifest-read": "bun run src/calibration-tree-manifest-read.ts",
     "staging-run-files": "bun run src/staging-run-files-command.ts",
     "releases-record-copy": "bun run src/calibration-tree-releases-record-copy.ts",
+    "promotion-record": "bun run src/calibration-tree-promotion-records.ts",
     "source-copies": "bun run src/calibration-tree-source-copies.ts"
   },
   "dependencies": {

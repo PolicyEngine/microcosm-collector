@@ -32,6 +32,7 @@ from telemetry_collector.huggingface_read import (
     HuggingFaceReader,
     HuggingFaceReadSettings,
 )
+from telemetry_collector.submissions import MEBIBYTE, ROLE_RULES, RoleRule
 from tests.huggingface_fakes import FakeHuggingFace
 
 BACKFILL_MODULE = "telemetry_collector.calibration_tree_backfill"
@@ -1079,7 +1080,10 @@ def test_a_refused_outcome_names_the_copies_that_differ() -> None:
 def test_a_copied_file_over_its_limit_is_left_out_and_the_tree_is_built(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setattr(backfill_module(), "MAX_COPIED_FILE_BYTES", 4, raising=False)
+    # Each copied file takes its own submission role's limit.
+    monkeypatch.setitem(
+        ROLE_RULES["calibration-diagnostics"], "reform_validation", RoleRule(0, 1, 4)
+    )
     folder = f"releases/{US_RELEASE}"
     backfill = us_backfill(
         [release_entry(US_RELEASE)],
@@ -1097,6 +1101,99 @@ def test_a_copied_file_over_its_limit_is_left_out_and_the_tree_is_built(
     built = backfill.bun.build_of(US_RELEASE)
     assert "reformValidation" not in built["request"]["artifacts"]
     assert f"{folder}/reform_validation.json" not in (
+        backfill.hugging_face.downloaded_paths()
+    )
+
+
+#: A build of US_RELEASE in its own folder, ``<release>/<build>``.
+REPORTED_BUILD = "us-calibration-attempt-20261020T090000Z-0a1b2c3d"
+REPORTED_RELEASE_ID = f"{US_RELEASE}/{REPORTED_BUILD}"
+
+
+def us_verification_report(**changes: Any) -> bytes:
+    return json.dumps(
+        {
+            "schema_version": 1,
+            "kind": "microcosm_verification_report",
+            "country": "us",
+            "release": US_RELEASE,
+            "build": REPORTED_BUILD,
+            **changes,
+        }
+    ).encode()
+
+
+def reported_backfill(release_id: str, report: bytes) -> Backfill:
+    folder = f"releases/{release_id}"
+    return us_backfill(
+        [release_entry(release_id)],
+        files={
+            (US_RELEASES, RELEASE_COMMIT): {
+                **release_folder(release_id),
+                f"{folder}/verification_report.json": report,
+            }
+        },
+    )
+
+
+def test_release_source_takes_the_verification_report() -> None:
+    report = us_verification_report()
+    backfill = reported_backfill(REPORTED_RELEASE_ID, report)
+
+    [outcome] = backfill.run()
+
+    assert outcome.outcome == "built"
+    built = backfill.bun.build_of(REPORTED_RELEASE_ID)
+    assert built["inputs"].get("verificationReport") == report
+    assert built["request"]["artifacts"]["verificationReport"]["path"] == (
+        f"releases/{REPORTED_RELEASE_ID}/verification_report.json"
+    )
+    assert outcome.to_json()["verification_report_left_out"] is None
+
+
+@pytest.mark.parametrize(
+    ("release_id", "report", "reason"),
+    [
+        (
+            REPORTED_RELEASE_ID,
+            us_verification_report(build="us-calibration-attempt-other"),
+            None,
+        ),
+        (
+            US_RELEASE,
+            us_verification_report(build=US_RELEASE),
+            "the build has no release folder",
+        ),
+    ],
+    ids=["another-build", "no-release-folder"],
+)
+def test_a_release_folder_s_report_that_does_not_name_its_build_is_left_out(
+    release_id: str, report: bytes, reason: str | None
+) -> None:
+    backfill = reported_backfill(release_id, report)
+
+    [outcome] = backfill.run()
+
+    assert outcome.outcome == "built"
+    built = backfill.bun.build_of(release_id)
+    assert "verificationReport" not in built["request"]["artifacts"]
+    left_out = outcome.to_json()["verification_report_left_out"]
+    assert isinstance(left_out, str) and left_out
+    if reason is not None:
+        assert left_out == reason
+
+
+def test_a_report_over_its_role_s_limit_is_never_downloaded() -> None:
+    report = us_verification_report()
+    over_the_limit = report + b" " * (4 * MEBIBYTE + 1 - len(report))
+    backfill = reported_backfill(REPORTED_RELEASE_ID, over_the_limit)
+
+    [outcome] = backfill.run()
+
+    assert outcome.outcome == "built"
+    built = backfill.bun.build_of(REPORTED_RELEASE_ID)
+    assert "verificationReport" not in built["request"]["artifacts"]
+    assert f"releases/{REPORTED_RELEASE_ID}/verification_report.json" not in (
         backfill.hugging_face.downloaded_paths()
     )
 

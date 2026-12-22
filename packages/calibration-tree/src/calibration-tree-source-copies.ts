@@ -29,9 +29,10 @@
 // nothing else: no part, index or manifest. One of the four files a tree is
 // built from (calibrationDiagnostics, buildManifest, releaseManifest,
 // demographics) is stored only when the stored index records it with the same
-// SHA-256, so a copy is always a file the tree was built from; the other two
-// (parentBuildManifest, reformValidation) have no record and are stored as
-// given. The worker records a tree file's SHA-256 over its UTF-8 text as
+// SHA-256, so a copy is always a file the tree was built from; the other three
+// (parentBuildManifest, reformValidation, verificationReport) have no record
+// and are stored as given: the collector checks a verification report names
+// the build before it asks for its copy. The worker records a tree file's SHA-256 over its UTF-8 text as
 // TextDecoder decodes it (a leading byte-order mark dropped, invalid bytes
 // replaced), so a file matches when its bytes or that text have the recorded
 // digest; the copy is of its bytes. A copy already stored stays as it is,

@@ -19,6 +19,7 @@ from pydantic import (
     Field,
     StrictBool,
     StrictInt,
+    field_validator,
     model_validator,
 )
 
@@ -66,6 +67,13 @@ HUGGINGFACE_REPO_PATTERN = rf"^{HUGGINGFACE_REPO_PART}/{HUGGINGFACE_REPO_PART}$"
 GIT_COMMIT_PATTERN = r"^[0-9a-f]{40}$"
 HUGGINGFACE_FOLDER_PATTERN = rf"^{BUILD_IDENTIFIER}(/{BUILD_IDENTIFIER})*$"
 MAX_HUGGINGFACE_FOLDER_CHARACTERS = 512
+#: The longest ``provenance.promotion.forced_reason``: the emitter's limit
+#: (``check_forced_reason``), so a reason it sends is never refused here.
+MAX_FORCED_REASON_CHARACTERS = 500
+#: What a forced reason may not hold, as the emitter's rule says: Unicode's
+#: control characters (U+0000 to U+001F and U+007F to U+009F) and the line
+#: and paragraph separators.
+_FORCED_REASON_REFUSED_CHARACTERS = re.compile("[\x00-\x1f\x7f-\x9f\u2028\u2029]")
 #: An ``upstream`` file's name: ``upstream-<its SHA-256>.json``, as Microcosm
 #: names each producing run's file it copies (``save_graph_schema``). Intake
 #: doesn't check it; the Orrery graph handler requires it, so the service can
@@ -100,6 +108,9 @@ ROLE_RULES: dict[str, dict[str, RoleRule]] = {
         # them.
         "parent_build_manifest": RoleRule(0, 1, 64 * MEBIBYTE),
         "reform_validation": RoleRule(0, 1, 64 * MEBIBYTE),
+        # A release build's verification report, stored beside its tree only
+        # when it names that build (calibration_trees.verification_report_left_out).
+        "verification_report": RoleRule(0, 1, 4 * MEBIBYTE),
     },
     "orrery-inputs": {
         "schema": RoleRule(1, 1, 64 * MEBIBYTE),
@@ -133,11 +144,72 @@ class HuggingFaceLocation(BaseModel):
     )
 
 
+class PromotionRecord(BaseModel):
+    """The change a ``releases-record`` submission reports: how its build
+    became current, or which build was withdrawn.
+
+    Every field is required and may be null, so the recorded form always holds
+    all five keys. ``promote`` and ``publish`` name no withdrawn build, and
+    may name the build's verification report, a reason the change was forced,
+    both or neither. ``withdraw`` names its withdrawn build, and no report or
+    reason.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    change: Literal["promote", "publish", "withdraw"]
+    #: The build current before the change, if any.
+    previous_current: str | None = Field(pattern=BUILD_IDENTIFIER_PATTERN)
+    withdrawn_build: str | None = Field(pattern=BUILD_IDENTIFIER_PATTERN)
+    verification_report_sha256: str | None = Field(pattern=SHA256_PATTERN)
+    forced_reason: str | None
+
+    @field_validator("forced_reason")
+    @classmethod
+    def check_forced_reason(cls, reason: str | None) -> str | None:
+        """The emitter's rule for a forced reason (``check_forced_reason``)."""
+
+        if reason is None:
+            return None
+        if not reason.strip():
+            raise ValueError("forced_reason may not be blank")
+        if len(reason) > MAX_FORCED_REASON_CHARACTERS:
+            raise ValueError(
+                f"forced_reason may hold at most {MAX_FORCED_REASON_CHARACTERS} "
+                "characters"
+            )
+        if _FORCED_REASON_REFUSED_CHARACTERS.search(reason):
+            raise ValueError(
+                "forced_reason may not hold control characters, U+2028 or U+2029"
+            )
+        return reason
+
+    @model_validator(mode="after")
+    def enforce_change_rules(self) -> PromotionRecord:
+        if self.change == "withdraw":
+            if self.withdrawn_build is None:
+                raise ValueError("a withdraw names its withdrawn_build")
+            if (
+                self.verification_report_sha256 is not None
+                or self.forced_reason is not None
+            ):
+                raise ValueError(
+                    "a withdraw names no verification_report_sha256 or forced_reason"
+                )
+        elif self.withdrawn_build is not None:
+            raise ValueError(f"a {self.change} names no withdrawn_build")
+        return self
+
+
 class SubmissionProvenance(BaseModel):
     """The build that produced a submission's files.
 
-    Every field is required; ``release`` and ``huggingface`` may be null but
-    not left out, so the hashed form always holds all five keys.
+    Every field but ``promotion`` is required; ``release`` and
+    ``huggingface`` may be null but not left out, so the hashed form always
+    holds those five keys. ``promotion``, which only a ``releases-record``
+    submission names, is left out of every dump when it is null, so the
+    hashed and recorded provenance of a submission without it keeps exactly
+    its five keys and its submission ID.
     """
 
     model_config = ConfigDict(extra="forbid")
@@ -147,6 +219,9 @@ class SubmissionProvenance(BaseModel):
     country_code: str = Field(pattern=r"^[A-Z]{2}$")
     release: str | None = Field(pattern=BUILD_IDENTIFIER_PATTERN)
     huggingface: HuggingFaceLocation | None
+    promotion: PromotionRecord | None = Field(
+        default=None, exclude_if=lambda promotion: promotion is None
+    )
 
 
 class SubmittedFile(BaseModel):
@@ -207,6 +282,10 @@ class SubmissionRequest(BaseModel):
                 )
         if sum(file.size for file in self.files) > MAX_SUBMISSION_BYTES:
             raise ValueError("a submission's files may total at most 8 GiB")
+        if self.provenance.promotion is not None and self.kind != "releases-record":
+            raise ValueError(
+                "only releases-record submissions name provenance.promotion"
+            )
         if self.kind == "calibration-diagnostics" and (
             self.provenance.huggingface is None
         ):
@@ -229,6 +308,16 @@ class SubmissionRequest(BaseModel):
             raise ValueError(
                 "a releases-record submission's folder must be "
                 "releases/<release>/<build_id>, the folder of the build made current"
+            )
+        promotion = provenance.promotion
+        if (
+            promotion is not None
+            and promotion.change == "withdraw"
+            and promotion.withdrawn_build == provenance.build_id
+        ):
+            raise ValueError(
+                "a withdrawal's withdrawn_build cannot be the build current after "
+                "the change, which build_id names"
             )
 
     def sorted_files(self) -> list[dict[str, Any]]:

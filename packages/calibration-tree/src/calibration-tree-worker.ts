@@ -22,7 +22,9 @@
 //       "releaseManifest": {...} or null,
 //       "demographics": {...} or null,
 //       "parentBuildManifest": {...}, only when the build has one,
-//       "reformValidation": {...}, only when the build has one
+//       "reformValidation": {...}, only when the build has one,
+//       "verificationReport": {...}, only when the collector copies the
+//         build's verification report: a release build's that names it
 //     }
 //   }
 //
@@ -38,7 +40,7 @@
 //
 // Beside the tree, the worker writes a gzip copy of every file the request
 // names, at the path the publication command uploads it to. The tree is built
-// from the first four only: the last two are copied unread and do not change
+// from the first four only: the last three are copied unread and do not change
 // the build ID.
 //
 // A release bundle is built exactly as the publisher's `publishRelease` builds
@@ -95,7 +97,7 @@ export const CALIBRATION_TREE_WORKER_EXIT_WORKER_ERROR = 3;
 const ARTIFACT_NAMES = ["calibrationDiagnostics", "buildManifest", "releaseManifest", "demographics"] as const;
 type ArtifactName = (typeof ARTIFACT_NAMES)[number];
 // Copied beside the tree, never read to build it; a request may leave them out.
-const COPIED_ARTIFACT_NAMES = ["parentBuildManifest", "reformValidation"] as const;
+const COPIED_ARTIFACT_NAMES = ["parentBuildManifest", "reformValidation", "verificationReport"] as const;
 type CopiedArtifactName = (typeof COPIED_ARTIFACT_NAMES)[number];
 // Level 9 made sampled diagnostics files only about 3% smaller.
 const SOURCE_FILE_GZIP_LEVEL = 6;
@@ -141,6 +143,7 @@ export interface CalibrationTreeWorkerArtifacts {
   demographics: CalibrationTreeWorkerArtifact | null;
   parentBuildManifest?: CalibrationTreeWorkerArtifact | null;
   reformValidation?: CalibrationTreeWorkerArtifact | null;
+  verificationReport?: CalibrationTreeWorkerArtifact | null;
 }
 
 export interface CalibrationTreeWorkerReleaseRequest {
@@ -354,6 +357,7 @@ export function parseCalibrationTreeWorkerRequest(value: unknown): CalibrationTr
     demographics: workerArtifact(artifactFields.demographics, "demographics"),
     parentBuildManifest: workerArtifact(artifactFields.parentBuildManifest ?? null, "parentBuildManifest"),
     reformValidation: workerArtifact(artifactFields.reformValidation ?? null, "reformValidation"),
+    verificationReport: workerArtifact(artifactFields.verificationReport ?? null, "verificationReport"),
   };
   if (request.kind === "staging") {
     return {
