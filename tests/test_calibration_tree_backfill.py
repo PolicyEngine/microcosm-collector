@@ -275,6 +275,8 @@ class StandInBun:
     source_file_conflicts: dict[str, list[str]] = field(default_factory=dict)
     #: The copied staging runs the store's index holds, by run ID.
     copied_runs: dict[str, dict[str, Any]] = field(default_factory=dict)
+    #: The copied staged bundles the store's index holds, by run ID.
+    copied_staged_bundles: dict[str, dict[str, Any]] = field(default_factory=dict)
     #: The source files of stored trees, by build ID; any other stored tree
     #: was built from this module's diagnostics and manifests.
     tree_sources: dict[str, dict[str, Any]] = field(default_factory=dict)
@@ -321,7 +323,11 @@ class StandInBun:
                 argv, exit_code, "", f"The run-file {action} failed."
             )
         if action == "read":
-            answer: dict[str, Any] = {"schemaVersion": 1, "runs": self.copied_runs}
+            answer: dict[str, Any] = {
+                "schemaVersion": 1,
+                "runs": self.copied_runs,
+                "stagedBundles": self.copied_staged_bundles,
+            }
         elif action == "tree-sources":
             answer = self.tree_sources.get(
                 argv[5],
@@ -361,7 +367,48 @@ class StandInBun:
             for run_id in request.get("removedRunIds", []):
                 if run_id in self.copied_runs:
                     self.copied_runs[run_id]["removedAt"] = "2026-11-19T12:00:00Z"
+            self._publish_staged_bundles(request, call, answer)
         return subprocess.CompletedProcess(argv, 0, json.dumps(answer), "")
+
+    def _publish_staged_bundles(
+        self,
+        request: Mapping[str, Any],
+        call: dict[str, Any],
+        answer: dict[str, Any],
+    ) -> None:
+        """Record a publication's staged bundles as the command's index holds them."""
+
+        call["staged_bundle_contents"] = {}
+        bundles = request.get("stagedBundles", [])
+        if bundles:
+            answer["stagedBundles"] = {}
+        for bundle in bundles:
+            bundle_id = bundle["runId"]
+            contents = {
+                file["name"]: Path(file["file"]).read_bytes()
+                for file in bundle["files"]
+            }
+            call["staged_bundle_contents"][bundle_id] = contents
+            previous = self.copied_staged_bundles.get(bundle_id, {})
+            self.copied_staged_bundles[bundle_id] = {
+                "folderFingerprint": bundle["folderFingerprint"],
+                "hfCommitSha": bundle["hfCommitSha"],
+                "stagedAt": bundle["stagedAt"],
+                "files": sorted(contents),
+                "omittedFiles": bundle.get("omittedFiles", []),
+                "treeCheck": previous.get("treeCheck"),
+            }
+            answer["stagedBundles"][bundle_id] = {"uploaded": len(contents), "kept": 0}
+        for check in request.get("stagedBundleTreeChecks", []):
+            if check["runId"] in self.copied_staged_bundles:
+                self.copied_staged_bundles[check["runId"]]["treeCheck"] = {
+                    name: value for name, value in check.items() if name != "runId"
+                }
+        for bundle_id in request.get("removedStagedBundleIds", []):
+            if bundle_id in self.copied_staged_bundles:
+                self.copied_staged_bundles[bundle_id]["removedAt"] = (
+                    "2026-11-19T12:00:00Z"
+                )
 
     def _build(
         self, argv: Sequence[str], env: Mapping[str, str], timeout: float
@@ -1600,6 +1647,137 @@ def test_a_receipt_naming_another_run_repo_or_prefix_is_unbuildable(
         UK_RELEASES not in request.url.path
         for request in backfill.hugging_face.requests
     )
+
+
+def staged_dataset_receipt_naming(repo: str, *, revision: str = BUNDLE_COMMIT) -> bytes:
+    """A US run's receipt for a bundle staged to ``repo`` at ``revision``."""
+
+    return json.dumps(
+        {
+            "status": "uploaded",
+            "run_id": RUN_ID,
+            RECORD_REPO_KEY: repo,
+            "prefix": f"staged/{RUN_ID}",
+            "revision": revision,
+            "files": {"calibration_diagnostics.json": {"sha256": sha256(DIAGNOSTICS)}},
+        }
+    ).encode()
+
+
+def test_a_receipt_naming_the_staging_repo_is_read_from_it() -> None:
+    backfill = us_backfill(
+        [staging_entry(RUN_ID)],
+        files={
+            (US_STAGING, STAGING_COMMIT): structured_run(
+                RUN_ID, {"staged_dataset": staged_dataset_receipt_naming(US_STAGING)}
+            ),
+            (US_STAGING, BUNDLE_COMMIT): {
+                f"staged/{RUN_ID}/calibration_diagnostics.json": DIAGNOSTICS
+            },
+        },
+    )
+
+    [outcome] = backfill.run()
+
+    assert outcome.outcome == "built"
+    build = backfill.bun.build_of(RUN_ID)
+    assert build["inputs"] == {"calibrationDiagnostics": DIAGNOSTICS}
+    assert build["request"]["artifacts"]["calibrationDiagnostics"]["path"] == (
+        f"staged/{RUN_ID}/calibration_diagnostics.json"
+    )
+    [diagnostics_request] = [
+        request
+        for request in backfill.hugging_face.requests
+        if request.url.path.endswith(f"staged/{RUN_ID}/calibration_diagnostics.json")
+        and "/resolve/" in request.url.path
+    ]
+    assert diagnostics_request.url.path == (
+        f"/datasets/{US_STAGING}/resolve/{BUNDLE_COMMIT}/staged/{RUN_ID}/"
+        "calibration_diagnostics.json"
+    )
+    assert all(
+        US_RELEASES not in request.url.path
+        for request in backfill.hugging_face.requests
+    )
+
+
+@pytest.mark.parametrize(
+    "named_repo",
+    [UK_STAGING, "policyengine/someone-elses-staging"],
+    ids=["another-country-s-staging-repo", "an-unknown-repo"],
+)
+def test_a_receipt_naming_another_repo_is_refused(named_repo: str) -> None:
+    backfill = us_backfill(
+        [staging_entry(RUN_ID)],
+        files={
+            (US_STAGING, STAGING_COMMIT): structured_run(
+                RUN_ID, {"staged_dataset": staged_dataset_receipt_naming(named_repo)}
+            ),
+            (UK_STAGING, BUNDLE_COMMIT): {
+                f"staged/{RUN_ID}/calibration_diagnostics.json": DIAGNOSTICS
+            },
+        },
+    )
+
+    [outcome] = backfill.run()
+
+    assert outcome.outcome == "unbuildable"
+    assert "release repo or its staging repo" in (outcome.reason or "")
+    assert all(
+        named_repo not in request.url.path for request in backfill.hugging_face.requests
+    )
+
+
+def test_staging_source_reads_a_bundle_in_the_staging_repo() -> None:
+    bundle_id = "us-national-2026-12-20"
+    backfill = us_backfill(
+        [staging_entry(bundle_id, label=bundle_id)],
+        files={
+            (US_STAGING, STAGING_COMMIT): {
+                f"staged/{bundle_id}/calibration_diagnostics.json": DIAGNOSTICS,
+                f"staged/{bundle_id}/staged_manifest.json": b'{"run_id": "x"}',
+                f"staged/{bundle_id}/microcosm_us_2025.h5": b"rows",
+            },
+        },
+    )
+
+    [outcome] = backfill.run()
+
+    assert outcome.outcome == "built"
+    build = backfill.bun.build_of(bundle_id)
+    assert build["request"]["hfRepo"] == US_STAGING
+    assert build["request"]["hfCommitSha"] == STAGING_COMMIT
+    assert build["request"]["artifacts"]["calibrationDiagnostics"]["path"] == (
+        f"staged/{bundle_id}/calibration_diagnostics.json"
+    )
+    assert build["inputs"] == {"calibrationDiagnostics": DIAGNOSTICS}
+    downloaded = backfill.hugging_face.downloaded_paths()
+    assert downloaded == [f"staged/{bundle_id}/calibration_diagnostics.json"]
+    # Its run folder was looked for, and nothing in it was read.
+    assert not any(path.startswith(f"runs/{bundle_id}/") for path in downloaded)
+
+
+def test_a_run_folder_and_a_bundle_of_the_same_id_are_read_from_the_run_folder() -> (
+    None
+):
+    backfill = us_backfill(
+        [staging_entry(RUN_ID)],
+        files={
+            (US_STAGING, STAGING_COMMIT): {
+                **schema_1_run(RUN_ID),
+                f"staged/{RUN_ID}/calibration_diagnostics.json": b'{"other": true}',
+            },
+        },
+    )
+
+    [outcome] = backfill.run()
+
+    assert outcome.outcome == "built"
+    build = backfill.bun.build_of(RUN_ID)
+    assert build["request"]["artifacts"]["calibrationDiagnostics"]["path"] == (
+        f"runs/{RUN_ID}/calibration_diagnostics.json"
+    )
+    assert build["inputs"]["calibrationDiagnostics"] == DIAGNOSTICS
 
 
 # The latest build -------------------------------------------------------------

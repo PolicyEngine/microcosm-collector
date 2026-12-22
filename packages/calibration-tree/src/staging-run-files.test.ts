@@ -780,3 +780,385 @@ test("an index with staged bundles parses with the 0.1.6 rules", async () => {
   const listed = await loadCopiedStagingRuns({ country: "uk", token: TOKEN, client: store.client() });
   expect(listed.runs.map((run: { run_id: string }) => run.run_id)).toEqual([STRUCTURED_RUN]);
 });
+
+// Staged bundles ------------------------------------------------------------------
+
+const BUNDLE = "us-national-2026-12-20";
+const BUNDLE_COMMIT = "4".repeat(40);
+const STAGED_AT = "2026-12-20T10:00:00.000Z";
+const EXPIRES_AT = "2027-01-20T00:00:00Z";
+
+function verificationReport(changes: Record<string, unknown> = {}): Record<string, unknown> {
+  return {
+    kind: "microcosm_verification_report",
+    schema_version: 1,
+    country: "us",
+    verdict: "passed",
+    release_candidate: true,
+    release: "microcosm-us-2025",
+    build: "us-calibration-attempt-20261220T090000Z-0a1b2c3d",
+    groups: {
+      build: { mode: "enforce", verdict: "passed", entries: [], blocking: [] },
+      promotion: { mode: "report", verdict: "failed", entries: [], blocking: ["stale-target"] },
+    },
+    ...changes,
+  };
+}
+
+function jsonBytes(value: unknown): Uint8Array {
+  return new TextEncoder().encode(typeof value === "string" ? value : JSON.stringify(value));
+}
+
+// A staged manifest as Microcosm writes it, listing the report it is given.
+function stagedManifest(
+  report: Uint8Array | null,
+  changes: Record<string, unknown> = {},
+): Record<string, unknown> {
+  return {
+    schema_name: "microcosm.staged-dataset.manifest",
+    schema_version: 1,
+    run_id: BUNDLE,
+    files: {
+      "microcosm_us_2025.h5": { sha256: "5".repeat(64), bytes: 4 },
+      ...(report ? { "verification_report.json": { sha256: sha256(report), bytes: report.byteLength } } : {}),
+    },
+    telemetry: null,
+    expires_at: EXPIRES_AT,
+    ...changes,
+  };
+}
+
+function bundleFiles(manifest: unknown, report: Uint8Array | null): Map<string, Uint8Array> {
+  const files = new Map<string, Uint8Array>();
+  if (manifest !== undefined) files.set("staged_manifest.json", jsonBytes(manifest));
+  if (report) files.set("verification_report.json", report);
+  return files;
+}
+
+async function summarised(files: Map<string, Uint8Array>, runId = BUNDLE) {
+  const loaded = (await runFiles()) as Record<string, unknown>;
+  const stagedBundleSummary = loaded.stagedBundleSummary as
+    | ((runId: string, files: Map<string, Uint8Array>) => { summary: Record<string, unknown>; problem: string | null })
+    | undefined;
+  expect(stagedBundleSummary).toBeDefined();
+  return stagedBundleSummary!(runId, files);
+}
+
+const ALL_NULL = {
+  verdict: null,
+  releaseCandidate: null,
+  release: null,
+  build: null,
+  modes: null,
+  blocking: null,
+  expiresAt: null,
+};
+const REPORT_NULL = { ...ALL_NULL, expiresAt: EXPIRES_AT };
+
+test("summarises a staged bundle: no staged_manifest.json", async () => {
+  const report = jsonBytes(verificationReport());
+  const { summary, problem } = await summarised(bundleFiles(undefined, report));
+
+  expect(problem).toBe("no staged_manifest.json");
+  expect(summary).toEqual(ALL_NULL);
+});
+
+test.each([
+  ["not JSON", "{", "staged_manifest.json is not a JSON object"],
+  ["not an object", [], "staged_manifest.json is not a JSON object"],
+  [
+    "another schema name",
+    stagedManifest(null, { schema_name: "microcosm.staging.run-manifest" }),
+    "staged_manifest.json's schema_name is not microcosm.staged-dataset.manifest",
+  ],
+  ["another schema version", stagedManifest(null, { schema_version: 2 }), "staged_manifest.json's schema_version is not 1"],
+  [
+    "another run",
+    stagedManifest(null, { run_id: "another-bundle" }),
+    `staged_manifest.json names run another-bundle, not ${BUNDLE}`,
+  ],
+])("summarises a staged bundle: a staged manifest that is %s", async (_case, manifest, expected) => {
+  const report = jsonBytes(verificationReport());
+  const { summary, problem } = await summarised(bundleFiles(manifest, report));
+
+  expect(problem).toBe(expected);
+  expect(summary).toEqual(ALL_NULL);
+});
+
+test.each([
+  ["absent", { expires_at: undefined }, null],
+  ["null", { expires_at: null }, null],
+  ["a UTC time", {}, EXPIRES_AT],
+])("summarises a staged bundle: an expires_at that is %s", async (_case, changes, expected) => {
+  const manifest = stagedManifest(null, changes);
+  const { summary, problem } = await summarised(bundleFiles(manifest, null));
+
+  expect(problem).toBeNull();
+  expect(summary.expiresAt).toBe(expected);
+});
+
+test.each([
+  ["with an offset", "2027-01-20T00:00:00+00:00"],
+  ["with fractions of a second", "2027-01-20T00:00:00.000Z"],
+  ["a date alone", "2027-01-20"],
+  ["no time at all", "2027-13-01T00:00:00Z"],
+  ["a number", 1789862400],
+])("summarises a staged bundle: an expires_at %s is not a UTC time", async (_case, value) => {
+  const { summary, problem } = await summarised(bundleFiles(stagedManifest(null, { expires_at: value }), null));
+
+  expect(problem).toBe("expires_at is not a UTC time");
+  expect(summary).toEqual(ALL_NULL);
+});
+
+test("summarises a staged bundle: no verification_report.json is no problem", async () => {
+  const { summary, problem } = await summarised(bundleFiles(stagedManifest(null), null));
+
+  expect(problem).toBeNull();
+  expect(summary).toEqual(REPORT_NULL);
+});
+
+test.each([
+  ["another SHA-256", (report: Uint8Array) => stagedManifest(jsonBytes({ another: "report" })), true],
+  ["no entry for it", (_report: Uint8Array) => stagedManifest(null), true],
+])("summarises a staged bundle: a report the staged manifest records with %s", async (_case, manifestFor) => {
+  const report = jsonBytes(verificationReport());
+  const { summary, problem } = await summarised(bundleFiles(manifestFor(report), report));
+
+  expect(problem).toBe("the report isn't the one the staged manifest records");
+  expect(summary).toEqual(REPORT_NULL);
+});
+
+const UNUSABLE_REPORTS: [string, unknown, string][] = [
+  ["not JSON", "{", "verification_report.json is not a JSON object"],
+  ["not an object", [1], "verification_report.json is not a JSON object"],
+  ["another kind", verificationReport({ kind: "microcosm_check_results" }), "verification_report.json's kind is not microcosm_verification_report"],
+  ["another schema version", verificationReport({ schema_version: 2 }), "verification_report.json's schema_version is not 1"],
+  ["an unknown verdict", verificationReport({ verdict: "blocked" }), "verification_report.json's verdict is neither passed nor failed"],
+  ["a release_candidate that isn't a boolean", verificationReport({ release_candidate: "yes" }), "verification_report.json's release_candidate is not a boolean"],
+  ["a release that isn't a string", verificationReport({ release: 2025 }), "verification_report.json's release is not a string"],
+  ["a build that isn't a string", verificationReport({ build: null }), "verification_report.json's build is not a string"],
+  ["no groups", verificationReport({ groups: undefined }), "verification_report.json's groups.build is not an object"],
+  [
+    "an unknown build mode",
+    verificationReport({ groups: { ...(verificationReport().groups as object), build: { mode: "block", blocking: [] } } }),
+    "verification_report.json's groups.build.mode is not enforce, report or skip",
+  ],
+  [
+    "a promotion group without a mode",
+    verificationReport({ groups: { ...(verificationReport().groups as object), promotion: { blocking: [] } } }),
+    "verification_report.json's groups.promotion.mode is not enforce, report or skip",
+  ],
+  [
+    "a build blocking that isn't a list",
+    verificationReport({ groups: { ...(verificationReport().groups as object), build: { mode: "enforce", blocking: "x" } } }),
+    "verification_report.json's groups.build.blocking is not a list of strings",
+  ],
+  [
+    "a promotion blocking that holds a number",
+    verificationReport({ groups: { ...(verificationReport().groups as object), promotion: { mode: "report", blocking: [1] } } }),
+    "verification_report.json's groups.promotion.blocking is not a list of strings",
+  ],
+];
+
+test.each(UNUSABLE_REPORTS)("summarises a staged bundle: a listed report with %s", async (_case, content, expected) => {
+  const report = jsonBytes(content);
+  const { summary, problem } = await summarised(bundleFiles(stagedManifest(report), report));
+
+  expect(problem).toBe(expected);
+  expect(summary).toEqual(REPORT_NULL);
+});
+
+test("summarises a staged bundle: a usable listed report", async () => {
+  const report = jsonBytes(verificationReport());
+  const { summary, problem } = await summarised(bundleFiles(stagedManifest(report), report));
+
+  expect(problem).toBeNull();
+  expect(summary).toEqual({
+    verdict: "passed",
+    releaseCandidate: true,
+    release: "microcosm-us-2025",
+    build: "us-calibration-attempt-20261220T090000Z-0a1b2c3d",
+    modes: { build: "enforce", promotion: "report" },
+    blocking: { build: [], promotion: ["stale-target"] },
+    expiresAt: EXPIRES_AT,
+  });
+});
+
+test("summarises a staged bundle: a skipped build group's failed verdict comes with its mode", async () => {
+  const report = jsonBytes(
+    verificationReport({
+      verdict: "failed",
+      release_candidate: false,
+      groups: {
+        build: { mode: "skip", verdict: "failed", entries: [], blocking: [] },
+        promotion: { mode: "enforce", verdict: "passed", entries: [], blocking: [] },
+      },
+    }),
+  );
+  const { summary, problem } = await summarised(bundleFiles(stagedManifest(report), report));
+
+  expect(problem).toBeNull();
+  expect(summary.verdict).toBe("failed");
+  expect(summary.modes).toEqual({ build: "skip", promotion: "enforce" });
+  expect(summary.blocking).toEqual({ build: [], promotion: [] });
+});
+
+test("summarises a staged bundle: each problem is named when there are two", async () => {
+  const report = jsonBytes(verificationReport());
+  const manifest = stagedManifest(jsonBytes({ another: "report" }), { expires_at: "soon" });
+  const { summary, problem } = await summarised(bundleFiles(manifest, report));
+
+  expect(problem).toBe("expires_at is not a UTC time; the report isn't the one the staged manifest records");
+  expect(summary).toEqual(ALL_NULL);
+});
+
+test("staged bundle copies live beside the runs' copies, each file under its own digest", async () => {
+  const loaded = (await runFiles()) as Record<string, unknown>;
+  const stagedBundleFilePath = loaded.stagedBundleFilePath as
+    | ((country: string, runId: string, sha256: string) => string)
+    | undefined;
+  expect(stagedBundleFilePath).toBeDefined();
+  const digest = "b".repeat(64);
+
+  expect(stagedBundleFilePath!("us", BUNDLE, digest)).toBe(`staging-run-files/us/staged/${BUNDLE}/${digest}.gz`);
+  expect(() => stagedBundleFilePath!("us", "../manifest", digest)).toThrow();
+  expect(() => stagedBundleFilePath!("us", BUNDLE, "not-a-digest")).toThrow();
+  expect(loaded.STAGED_BUNDLE_FILE_NAMES).toEqual(["staged_manifest.json", "verification_report.json"]);
+});
+
+function stagedBundleRequest(fingerprint = FINGERPRINT, report = jsonBytes(verificationReport())) {
+  return {
+    runId: BUNDLE,
+    hfCommitSha: BUNDLE_COMMIT,
+    stagedAt: STAGED_AT,
+    folderFingerprint: fingerprint,
+    files: [
+      localFile("staged_manifest.json", JSON.stringify(stagedManifest(report))),
+      localFile("verification_report.json", report),
+    ],
+  };
+}
+
+async function publishBundles(
+  store: InMemoryBlobStore,
+  request: {
+    runs?: unknown[];
+    stagedBundles?: unknown[];
+    stagedBundleTreeChecks?: unknown[];
+    removedStagedBundleIds?: string[];
+  },
+) {
+  const { parseStagingRunFilesPublication, publishStagingRunFiles } = await command();
+  return publishStagingRunFiles({
+    request: parseStagingRunFilesPublication({
+      ...publicationRequest("us", request.runs ?? []),
+      hfRepo: "policyengine/populace-us-staging",
+      stagedBundles: request.stagedBundles ?? [],
+      ...(request.stagedBundleTreeChecks ? { stagedBundleTreeChecks: request.stagedBundleTreeChecks } : {}),
+      removedStagedBundleIds: request.removedStagedBundleIds ?? [],
+    }),
+    token: TOKEN,
+    client: store.client(),
+    now: () => new Date(NOW),
+  }) as Promise<Record<string, any>>;
+}
+
+test("a staged bundle's two files are stored privately and the index records its summary", async () => {
+  const { stagingRunFilesIndexPath } = await runFiles();
+  const loaded = (await runFiles()) as Record<string, unknown>;
+  const stagedBundleFilePath = loaded.stagedBundleFilePath as (country: string, runId: string, sha256: string) => string;
+  const store = new InMemoryBlobStore();
+  const bundle = stagedBundleRequest();
+
+  const answer = await publishBundles(store, { runs: [schema1Run("running", "2026-11-18T10:00:00Z")], stagedBundles: [bundle] });
+
+  expect(answer.stagedBundles?.[BUNDLE]).toEqual({ uploaded: 2, kept: 0 });
+  expect(answer.runs[SCHEMA_1_RUN]).toEqual({ uploaded: 2, kept: 0 });
+  const index = store.json(stagingRunFilesIndexPath("us"));
+  expect(index.hfRepo).toBe("policyengine/populace-us-staging");
+  expect(Object.keys(index.runs)).toEqual([SCHEMA_1_RUN]);
+  const record = index.stagedBundles?.[BUNDLE];
+  expect(record).toMatchObject({
+    runId: BUNDLE,
+    hfCommitSha: BUNDLE_COMMIT,
+    stagedAt: STAGED_AT,
+    copiedAt: NOW,
+    folderFingerprint: FINGERPRINT,
+    problem: null,
+    treeCheck: null,
+  });
+  expect(record.summary.verdict).toBe("passed");
+  expect(record.summary.expiresAt).toBe(EXPIRES_AT);
+  for (const file of bundle.files) {
+    const original = readFileSync(file.file);
+    const stored = record.files[file.name];
+    expect(stored.sha256).toBe(sha256(original));
+    expect(stored.hfBlobId).toBe(file.hfBlobId);
+    expect(stored.path).toBe(stagedBundleFilePath("us", BUNDLE, stored.sha256));
+    expect(Buffer.from(gunzipSync(store.blobs.get(stored.path)!.bytes)).equals(original)).toBe(true);
+    expect(store.puts.find((put) => put.pathname === stored.path)!.options.access).toBe("private");
+  }
+});
+
+test("a staged bundle's unchanged files are kept, its tree check set on request, and its removal marked", async () => {
+  const { stagingRunFilesIndexPath } = await runFiles();
+  const store = new InMemoryBlobStore();
+  await publishBundles(store, { stagedBundles: [stagedBundleRequest()] });
+  const check = { runId: BUNDLE, folderFingerprint: FINGERPRINT, buildArtifactId: BUILD_ID };
+  await publishBundles(store, { stagedBundleTreeChecks: [check] });
+  store.puts.length = 0;
+
+  const answer = await publishBundles(store, { stagedBundles: [stagedBundleRequest(OTHER_FINGERPRINT)] });
+
+  expect(answer.stagedBundles?.[BUNDLE]).toEqual({ uploaded: 0, kept: 2 });
+  expect(store.puts.map((put) => put.pathname)).toEqual([stagingRunFilesIndexPath("us")]);
+  const record = store.json(stagingRunFilesIndexPath("us")).stagedBundles[BUNDLE];
+  expect(record.folderFingerprint).toBe(OTHER_FINGERPRINT);
+  expect(record.treeCheck).toEqual({ folderFingerprint: FINGERPRINT, buildArtifactId: BUILD_ID });
+
+  await publishBundles(store, { removedStagedBundleIds: [BUNDLE] });
+
+  expect(store.json(stagingRunFilesIndexPath("us")).stagedBundles[BUNDLE].removedAt).toBe(NOW);
+});
+
+test("a staged bundle's tree check does not touch a run of the same ID", async () => {
+  const { stagingRunFilesIndexPath } = await runFiles();
+  const store = new InMemoryBlobStore();
+  const run = { ...schema1Run("running", "2026-11-18T10:00:00Z"), runId: BUNDLE };
+  await publishBundles(store, { runs: [run], stagedBundles: [stagedBundleRequest()] });
+
+  await publishBundles(store, {
+    stagedBundleTreeChecks: [{ runId: BUNDLE, folderFingerprint: FINGERPRINT, buildArtifactId: BUILD_ID }],
+    removedStagedBundleIds: [BUNDLE],
+  });
+
+  const index = store.json(stagingRunFilesIndexPath("us"));
+  expect(index.runs[BUNDLE].treeCheck).toBeNull();
+  expect(index.runs[BUNDLE].removedAt).toBeUndefined();
+  expect(index.stagedBundles[BUNDLE].treeCheck.buildArtifactId).toBe(BUILD_ID);
+  expect(index.stagedBundles[BUNDLE].removedAt).toBe(NOW);
+});
+
+test("a publication request is refused for a staged bundle file it does not copy", async () => {
+  const { parseStagingRunFilesPublication } = await command();
+  const bundle = stagedBundleRequest();
+  bundle.files.push(localFile("calibration_diagnostics.json", "{}"));
+
+  expect(() =>
+    parseStagingRunFilesPublication({ ...publicationRequest("us", []), stagedBundles: [bundle] })
+  ).toThrow();
+  expect(() =>
+    parseStagingRunFilesPublication({
+      ...publicationRequest("us", []),
+      stagedBundles: [{ ...stagedBundleRequest(), stagedAt: "yesterday" }],
+    })
+  ).toThrow();
+});
+
+test("an index without staged bundles reads with none", async () => {
+  const { parseStagingRunFilesIndex } = await runFiles();
+
+  const index = parseStagingRunFilesIndex({ schemaVersion: 1, country: "us", hfRepo: null, updatedAt: null, runs: {} }, "us");
+
+  expect((index as Record<string, unknown>).stagedBundles).toEqual({});
+});
