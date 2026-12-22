@@ -817,10 +817,12 @@ def withdrawal(**changes: Any) -> dict[str, Any]:
     """The withdrawal of ``EARLIER_BUILD``, after which ``PROMOTED_BUILD`` is current."""
 
     return promotion(
-        change="withdraw",
-        withdrawn_build=EARLIER_BUILD,
-        verification_report_sha256=None,
-        **changes,
+        **{
+            "change": "withdraw",
+            "withdrawn_build": EARLIER_BUILD,
+            "verification_report_sha256": None,
+            **changes,
+        }
     )
 
 
