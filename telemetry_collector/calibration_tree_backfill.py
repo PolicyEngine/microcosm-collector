@@ -968,7 +968,10 @@ def staging_source(
     ):
         # A release repo holds only bundles. In the staging repo, an ID whose
         # run folder holds no file at the entry's commit is a bundle: the run
-        # folder comes first, so an ID has one tree.
+        # folder comes first, so an ID has one tree. Only the folder's own
+        # files count here, where the catch-up counts any file under it; they
+        # agree because Microcosm writes each run's run_manifest.json or
+        # progress.json at the top of its folder.
         return _staged_bundle_source(
             entry, listings, dataset=entry.hf_repo, revision=entry.hf_commit
         )

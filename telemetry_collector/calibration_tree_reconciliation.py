@@ -230,7 +230,7 @@ ReconcileOutcomeKind = Literal[
     "not_a_run",
     "older_run",
 ]
-#: What became of a staging run's copied files.
+#: What became of a staging run's, or a staged bundle's, copied files.
 RunFilesOutcome = Literal["copied", "unchanged", "would_copy", "deferred", "error"]
 
 #: What the latest step did: ``follow_releases_record`` answered, it was not
@@ -522,7 +522,7 @@ class _StagedBundle:
 
 @dataclass(frozen=True)
 class _RunCopy:
-    """What became of one run's copied files."""
+    """What became of one run's, or one staged bundle's, copied files."""
 
     outcome: RunFilesOutcome
     files: int | None = None
@@ -2014,7 +2014,9 @@ def summarize(
     ``None`` for a run without releases. Neither step is counted in
     ``outcomes``. When one is incomplete, so is the run, but it adds no entry
     to ``incomplete_sources``. ``run_files``, present for a run that looked at
-    staging runs, counts what became of their copied files.
+    staging runs, counts what became of their copied files, and
+    ``staged_bundle_files``, present for one that looked at staged bundles,
+    what became of theirs.
     """
 
     listed = list(outcomes)
