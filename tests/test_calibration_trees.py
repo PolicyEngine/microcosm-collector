@@ -183,7 +183,7 @@ class RecordingRunner:
     The worker is ``build``, the publication command ``publication``, the
     latest command ``latest``, the store's manifest read ``manifest read`` and
     the copy command of ``releases.json`` ``record copy read`` and ``record
-    copy write``.
+    copy write``, and the promotion record command ``promotion record``.
     """
 
     build_exit: int = 0
@@ -202,6 +202,9 @@ class RecordingRunner:
     #: Raised instead of running the latest command, when set.
     latest_raises: BaseException | None = None
     record_copy_write_exit: int = 0
+    promotion_record_exit: int = 0
+    #: The promotion record command's outcome: ``stored``, ``replaced`` or ``kept``.
+    promotion_record_outcome: str = "stored"
     #: The copies of original files the publication finds stored with other bytes.
     source_file_conflicts: list[str] = field(default_factory=list)
     #: Printed by the publication in place of its usual output, when set.
@@ -220,6 +223,8 @@ class RecordingRunner:
             step = "publication"
         elif argv[2].endswith("calibration-tree-manifest-read.ts"):
             step = "manifest read"
+        elif argv[2].endswith("calibration-tree-promotion-records.ts"):
+            step = "promotion record"
         else:
             step = "build"
         self.events.append(step)
@@ -258,6 +263,24 @@ class RecordingRunner:
                 self.record_copy_write_exit,
                 json.dumps(written) if succeeded else "",
                 "" if succeeded else "The store could not be written.",
+            )
+        if step == "promotion record":
+            [request] = inputs.values()
+            stored_path = (
+                f"calibration-tree-sources/{request['country']}/promotions/"
+                f"{request['release']}/{request['build']}.json"
+            )
+            answer = {
+                "outcome": self.promotion_record_outcome,
+                "path": stored_path,
+                "etag": '"etag-promotion"',
+            }
+            written = self.promotion_record_exit == 0
+            return subprocess.CompletedProcess(
+                argv,
+                self.promotion_record_exit,
+                json.dumps(answer) if written else "",
+                "" if written else "The store could not be written.",
             )
         if step == "manifest read":
             manifest = self.stored_manifest or {"schemaVersion": 6, "countries": {}}
@@ -653,6 +676,171 @@ def test_a_submission_without_them_names_neither_and_lists_no_folder() -> None:
     artifacts = runner.call("build")["inputs"]["request.json"]["artifacts"]
     assert not {artifact for _, _, artifact in EXTRA_ORIGINAL_FILES} & set(artifacts)
     assert not any("/tree/" in request.url.path for request in hugging_face.requests)
+
+
+#: Why a staged build's report is never copied beside its tree.
+STAGED_REPORT_LEFT_OUT = (
+    "a staged build's report is kept in the staging index, beside its staged manifest"
+)
+
+
+def verification_report(**changes: Any) -> bytes:
+    """A verification report of ``RUN_ID`` in the UK's default release.
+
+    Only the identity fields the collector reads are written, as the
+    report's model (``VerificationReportV1``) names them.
+    """
+
+    return json.dumps(
+        {
+            "schema_version": 1,
+            "kind": "microcosm_verification_report",
+            "country": "uk",
+            "release": UK_DEFAULT_RELEASE,
+            "build": RUN_ID,
+            "verdict": "passed",
+            **changes,
+        }
+    ).encode()
+
+
+def accepted_with_report(
+    submission_provenance: Mapping[str, Any], report: bytes
+) -> Accepted:
+    """A submission of ``submission_provenance`` with ``report`` as its report."""
+
+    submission = calibration_submission()
+    submission["provenance"] = dict(submission_provenance)
+    submission["files"].append(
+        {
+            "name": "verification_report.json",
+            "role": "verification_report",
+            "size": 1,
+            "sha256": "0" * 64,
+        }
+    )
+    return accepted_submission(
+        submission, {**CONTENTS, "verification_report.json": report}
+    )
+
+
+@pytest.mark.parametrize(
+    "report",
+    [verification_report(), verification_report(country="UK")],
+    ids=["lowercase-country", "uppercase-country"],
+)
+def test_a_release_build_stores_its_verification_report(report: bytes) -> None:
+    runner = RecordingRunner()
+    submission = accepted_with_report(RELEASED, report)
+
+    outcome = submission.run(handler_with(runner))
+
+    assert outcome is JobOutcome.FINISHED
+    assert submission.record().status == "succeeded"
+    artifacts = runner.call("build")["inputs"]["request.json"]["artifacts"]
+    folder = f"releases/{UK_DEFAULT_RELEASE}/{RUN_ID}"
+    assert artifacts["verificationReport"]["path"] == (
+        f"{folder}/verification_report.json"
+    )
+    assert Path(artifacts["verificationReport"]["file"]).name == (
+        "verification_report.json"
+    )
+    assert "verification_report_left_out" not in submission.record().result
+
+
+#: Written into reports that must be left out; no reason may repeat it.
+FOREIGN_TEXT = "text-from-the-report"
+
+
+@pytest.mark.parametrize(
+    "report",
+    [
+        verification_report(build=FOREIGN_TEXT),
+        verification_report(build=OTHER_BUILD),
+        verification_report(release=FOREIGN_TEXT),
+        verification_report(country=FOREIGN_TEXT),
+        verification_report(country="us"),
+        verification_report(kind=FOREIGN_TEXT),
+        verification_report(schema_version=2),
+        verification_report(schema_version=True),
+        verification_report(schema_version="1"),
+        json.dumps(
+            {
+                key: value
+                for key, value in json.loads(verification_report()).items()
+                if key != "build"
+            }
+        ).encode(),
+        json.dumps([FOREIGN_TEXT]).encode(),
+        f"not json {FOREIGN_TEXT}".encode(),
+    ],
+    ids=[
+        "another-build-name",
+        "another-build",
+        "another-release",
+        "another-country-name",
+        "another-country",
+        "another-kind",
+        "another-schema-version",
+        "schema-version-true",
+        "schema-version-text",
+        "no-build",
+        "not-an-object",
+        "not-json",
+    ],
+)
+def test_a_report_naming_another_build_is_left_out(report: bytes) -> None:
+    runner = RecordingRunner()
+    submission = accepted_with_report(RELEASED, report)
+
+    outcome = submission.run(handler_with(runner))
+
+    assert outcome is JobOutcome.FINISHED
+    assert submission.record().status == "succeeded"
+    artifacts = runner.call("build")["inputs"]["request.json"]["artifacts"]
+    assert "verificationReport" not in artifacts
+    reason = submission.record().result["verification_report_left_out"]
+    assert isinstance(reason, str) and reason
+    assert FOREIGN_TEXT not in reason
+
+
+def test_a_report_left_out_is_named_when_the_tree_is_already_stored() -> None:
+    submission = accepted_with_report(RELEASED, verification_report(build=OTHER_BUILD))
+    runner = RecordingRunner(
+        publication_exit=2,
+        publication_stderr="Immutable calibration tree part already exists.",
+        stored_manifest=stored_tree("release"),
+    )
+
+    outcome = submission.run(handler_with(runner))
+
+    assert outcome is JobOutcome.FINISHED
+    result = submission.record().result
+    assert result["already_stored"] is True
+    assert isinstance(result["verification_report_left_out"], str)
+
+
+@pytest.mark.parametrize(
+    "submission_provenance",
+    [STAGED, provenance(f"staged/{RUN_ID}")],
+    ids=["names-a-release", "names-no-release"],
+)
+def test_a_staged_build_s_report_is_left_out_and_the_tree_is_stored(
+    submission_provenance: Mapping[str, Any],
+) -> None:
+    runner = RecordingRunner()
+    submission = accepted_with_report(submission_provenance, verification_report())
+
+    outcome = submission.run(handler_with(runner))
+
+    assert outcome is JobOutcome.FINISHED
+    assert submission.record().status == "succeeded"
+    assert runner.events == ["build", "lock taken", "publication", "lock released"]
+    artifacts = runner.call("build")["inputs"]["request.json"]["artifacts"]
+    assert "verificationReport" not in artifacts
+    assert submission.record().result["verification_report_left_out"] == (
+        STAGED_REPORT_LEFT_OUT
+    )
 
 
 def test_a_built_tree_is_published_under_the_lock_and_recorded_as_the_result() -> None:
@@ -1335,8 +1523,12 @@ def accepted_releases_record(
     build: str = RUN_ID,
     repo: str = UK_RELEASE_REPO,
     country_code: str = "UK",
+    promotion: Mapping[str, Any] | None = None,
 ) -> Accepted:
-    """A releases-record submission of ``record``, after ``build`` was made current."""
+    """A releases-record submission of ``record``, after ``build`` was made current.
+
+    With ``promotion``, its provenance names the change as ``promotion``.
+    """
 
     assert "releases-record" in ROLE_RULES
     submission = releases_record_submission()
@@ -1351,6 +1543,8 @@ def accepted_releases_record(
             "folder": f"releases/{release}/{build}",
         },
     }
+    if promotion is not None:
+        submission["provenance"]["promotion"] = dict(promotion)
     return accepted_submission(submission, {"releases.json": record})
 
 
@@ -1787,6 +1981,143 @@ def test_a_be_releases_record_without_releases_json_at_the_head_leaves_the_lates
 
 
 # The stored copy of releases.json -----------------------------------------------
+
+# Promotion records -------------------------------------------------------------
+
+REPORT_SHA256 = "9" * 64
+
+
+def promotion(**changes: Any) -> dict[str, Any]:
+    """A promotion of ``RUN_ID`` over ``OTHER_BUILD``, naming its report."""
+
+    return {
+        "change": "promote",
+        "previous_current": OTHER_BUILD,
+        "withdrawn_build": None,
+        "verification_report_sha256": REPORT_SHA256,
+        "forced_reason": None,
+        **changes,
+    }
+
+
+def test_a_promotion_is_stored_beside_the_releases_json_copy() -> None:
+    record = releases_record(builds=(RUN_ID, OTHER_BUILD))
+    hugging_face = uk_release_repo(record)
+    runner = RecordingRunner()
+    promoted = promotion(forced_reason="The verification failed on a known target.")
+    submission = accepted_releases_record(record, promotion=promoted)
+
+    outcome = submission.run(latest_handler_with(runner, hugging_face))
+
+    assert outcome is JobOutcome.FINISHED
+    assert submission.record().status == "succeeded"
+    # Stored once the submitted record is checked, before releases.json is
+    # followed and copied.
+    assert runner.events == [
+        "promotion record",
+        "lock taken",
+        *HEAD_READS,
+        "latest",
+        "lock released",
+        "record copy read",
+        *HEAD_READS,
+        "record copy write",
+    ]
+    stored = runner.call("promotion record")
+    script = trees().PACKAGE_DIRECTORY / "src" / "calibration-tree-promotion-records.ts"
+    assert stored["argv"][:4] == ["/usr/local/bin/bun", "run", str(script), "write"]
+    assert stored["env"] == {
+        "PATH": stored["env"]["PATH"],
+        "LANG": stored["env"]["LANG"],
+        "CALIBRATION_TREE_BLOB_READ_WRITE_TOKEN": BLOB_TOKEN,
+    }
+    [request] = stored["inputs"].values()
+    assert request == {
+        "country": "uk",
+        "release": UK_DEFAULT_RELEASE,
+        "build": RUN_ID,
+        "submissionId": submission.submission_id,
+        "acceptedAt": ACCEPTED_AT,
+        "hfRepo": UK_RELEASE_REPO,
+        "hfCommitSha": RECORD_COMMIT,
+        "promotion": promoted,
+    }
+    result = submission.record().result
+    assert set(result) == LATEST_RESULT_KEYS | {"promotion_record"}
+    assert result["promotion_record"] == {
+        "outcome": "stored",
+        "path": f"calibration-tree-sources/uk/promotions/{UK_DEFAULT_RELEASE}/"
+        f"{RUN_ID}.json",
+    }
+
+
+def test_a_withdrawal_is_stored_under_the_withdrawn_build() -> None:
+    # Withdrawing OTHER_BUILD, the current build, made RUN_ID current again.
+    record = releases_record(builds=(RUN_ID, OTHER_BUILD), withdrawn=(OTHER_BUILD,))
+    runner = RecordingRunner(promotion_record_outcome="replaced")
+    withdrawn = promotion(
+        change="withdraw",
+        withdrawn_build=OTHER_BUILD,
+        verification_report_sha256=None,
+    )
+    submission = accepted_releases_record(record, promotion=withdrawn)
+
+    outcome = submission.run(latest_handler_with(runner, uk_release_repo(record)))
+
+    assert outcome is JobOutcome.FINISHED
+    [request] = runner.call("promotion record")["inputs"].values()
+    assert request["build"] == OTHER_BUILD
+    assert request["promotion"] == withdrawn
+    assert submission.record().result["promotion_record"] == {
+        "outcome": "replaced",
+        "path": f"calibration-tree-sources/uk/promotions/{UK_DEFAULT_RELEASE}/"
+        f"{OTHER_BUILD}.json",
+    }
+
+
+@pytest.mark.parametrize(
+    "submitted",
+    [
+        releases_record(builds=(RUN_ID, OTHER_BUILD)),
+        releases_record(builds=(RUN_ID,)),
+    ],
+    ids=["listed-but-not-withdrawn", "not-listed"],
+)
+def test_a_withdrawn_build_the_record_does_not_mark_withdrawn_is_rejected(
+    submitted: bytes,
+) -> None:
+    hugging_face = uk_release_repo(submitted)
+    runner = RecordingRunner()
+    withdrawn = promotion(
+        change="withdraw",
+        withdrawn_build=OTHER_BUILD,
+        verification_report_sha256=None,
+    )
+    submission = accepted_releases_record(submitted, promotion=withdrawn)
+
+    submission.run(latest_handler_with(runner, hugging_face))
+
+    assert submission.record().status == "rejected"
+    assert submission.record().rejection["code"] == "provenance_mismatch"
+    assert submission.record().rejection["message"] == (
+        f"The submitted releases.json does not list {OTHER_BUILD} of "
+        f"{UK_DEFAULT_RELEASE} as withdrawn."
+    )
+    assert hugging_face.requests == []
+    assert runner.calls == []
+
+
+def test_a_failed_promotion_record_returns_the_job_before_the_latest_moves() -> None:
+    record = releases_record(builds=(RUN_ID, OTHER_BUILD))
+    runner = RecordingRunner(promotion_record_exit=3)
+    submission = accepted_releases_record(record, promotion=promotion())
+
+    outcome = submission.run(latest_handler_with(runner, uk_release_repo(record)))
+
+    assert outcome is JobOutcome.RETRY
+    assert submission.record().status == "queued"
+    assert runner.events == ["promotion record"]
+
 
 COPY_COMMAND = "calibration-tree-releases-record-copy.ts"
 HEAD = "c" * 40

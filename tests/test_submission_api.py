@@ -24,7 +24,11 @@ from tests.fakes import (
     FakeWorkerQueue,
 )
 from tests.test_session_scopes import intake_settings
-from tests.test_submissions import calibration_submission
+from tests.test_submissions import (
+    calibration_submission,
+    promotion,
+    releases_record_submission,
+)
 
 DIAGNOSTICS_BYTES = b'{"schema_version": 8}'
 MANIFEST_BYTES = b'{"build": "uk-frs-calibration-attempt-1"}'
@@ -588,3 +592,60 @@ def test_timestamps_are_reported_in_utc_with_an_explicit_offset() -> None:
 
     assert status_document(record)["created_at"] == "2026-10-20T09:00:00+00:00"
     assert receipt_document(record)["created_at"] == "2026-10-20T09:00:00+00:00"
+
+
+RELEASES_JSON_BYTES = b'{"schema_version": 1}'
+
+
+def test_a_promotion_is_returned_in_the_receipt(harness: IntakeHarness) -> None:
+    submission = releases_record_submission()
+    submission["provenance"]["promotion"] = promotion(
+        forced_reason="The verification failed on a known target."
+    )
+    (releases_json,) = submission["files"]
+    releases_json["size"] = len(RELEASES_JSON_BYTES)
+    releases_json["sha256"] = hashlib.sha256(RELEASES_JSON_BYTES).hexdigest()
+    submission_id = derive_submission_id(SubmissionRequest.model_validate(submission))
+
+    created = harness.call("POST", "/v1/submissions", json=submission)
+    harness.objects.upload(
+        intake_object_name(submission_id, "releases.json"),
+        RELEASES_JSON_BYTES,
+        sha256=releases_json["sha256"],
+    )
+    harness.call("POST", f"/v1/submissions/{submission_id}/complete")
+    record = harness.submissions.get_submission(submission_id)
+    assert record is not None and record.job_id is not None
+    harness.submissions.claim_job(record.job_id, holder="worker", lease_seconds=60)
+    harness.submissions.finish_job(
+        record.job_id,
+        holder="worker",
+        status="succeeded",
+        result={"verified_files": 1},
+        rejection=None,
+    )
+    receipt = harness.call("GET", f"/v1/submissions/{submission_id}/receipt").json()
+    status = harness.call("GET", f"/v1/submissions/{submission_id}").json()
+
+    assert created.status_code == 201
+    assert created.json()["submission_id"] == submission_id
+    assert receipt["provenance"] == submission["provenance"]
+    assert receipt["provenance"]["promotion"]["forced_reason"] == (
+        "The verification failed on a known target."
+    )
+    assert receipt["receipt_sha256"] == receipt_digest(receipt)
+    # The status route returns no provenance, before or after the change.
+    assert "provenance" not in status
+    assert "promotion" not in str(status)
+
+
+def test_a_promotion_on_another_kind_is_refused(harness: IntakeHarness) -> None:
+    submission = submission_with_real_digests()
+    submission["provenance"]["promotion"] = promotion()
+
+    response = harness.call("POST", "/v1/submissions", json=submission)
+
+    assert response.status_code == 422
+    assert "only releases-record submissions name provenance.promotion" in (
+        response.text
+    )

@@ -56,9 +56,13 @@ calibration-tree-sources/<country>/<build ID>/<file name>.gz
 ```
 
 The files are the diagnostics, `build_manifest.json`, `release_manifest.json`,
-`demographics.json`, `parent_build_manifest.json` and `reform_validation.json`.
-A build that lacks one has no copy of it, and neither does a build whose file
-over 64 MiB was read from Hugging Face.
+`demographics.json`, `parent_build_manifest.json`, `reform_validation.json` and
+`verification_report.json`. A build that lacks one has no copy of it, and
+neither does a build whose file was read from Hugging Face over its limit
+(64 MiB, or 4 MiB for the verification report). The collector copies a
+verification report only for a release build the report names, by its kind,
+schema version, country, release and build; a staged build's report is kept in
+the staging index, beside its staged manifest.
 `src/calibration-tree-source-files.ts` reads them:
 
 ```ts
@@ -80,7 +84,7 @@ them with `src/calibration-tree-source-copies.ts`. Its `list <country>` prints
 the copies stored for each build, its `sources <country> <build ID>` the files
 a stored tree's index records it was built from, and its `store REQUEST.json`
 stores the copies a build lacks: one of the four files a tree is built from
-only when the tree's index records it with the same SHA-256, and the other two
+only when the tree's index records it with the same SHA-256, and the other three
 as given. The index's digest is over the file's text as `TextDecoder` decodes
 it (a leading byte-order mark dropped), so a file matches by its bytes or that
 text, and its copy is of its bytes. The first copy of a file stands, whichever
@@ -156,6 +160,37 @@ the store's cache unless it passes `consistent: true`, and the copy is written
 with a 60-second cache. `src/calibration-tree-releases-record-copy.ts` is the
 command the collector replaces the copy with. Its opening comment describes its
 two steps and its exit codes.
+
+## A release build's promotion record
+
+When Microcosm makes a published build current, or withdraws one, its
+`releases-record` submission may say how: a `promote`, `publish` or `withdraw`,
+the build current before, the withdrawn build, the build's verification report
+digest and the reason a promotion was forced. The collector stores that as one
+private blob for each release build, beside the stored `releases.json`:
+
+```text
+calibration-tree-sources/<country>/promotions/<release>/<build>.json
+```
+
+A withdrawal's record is stored under the withdrawn build, any other change's
+under the build made current. `src/calibration-tree-promotion-records.ts`
+reads it:
+
+```ts
+import { readStoredPromotionRecord } from "@policyengine/calibration-tree/calibration-tree-promotion-records";
+
+const record = await readStoredPromotionRecord({ country: "uk", release, build, token });
+```
+
+It returns the record (`schemaVersion`, `country`, `release`, `build`,
+`submissionId`, `acceptedAt`, `hfRepo`, `hfCommitSha` and `promotion`, the
+promotion's five fields), or `null` when the build has none. A record that
+breaks the rules or names another build throws. The same module is the command
+the collector writes a record with; it keeps the record of the submission
+accepted last, so reprocessing an older submission never replaces a newer
+change's record; of two accepted in the same second, the one whose submission
+ID sorts last stays. Its opening comment describes the request and its exit codes.
 
 ## Development
 
