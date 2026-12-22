@@ -254,7 +254,7 @@ test("reads a stored record with get alone", async () => {
     client: store.getClient(),
   });
 
-  expect(stored).toEqual(storedDocument());
+  expect(stored as unknown).toEqual(storedDocument());
   expect(store.gets).toEqual([
     { pathname: STORED_PATH, access: "private", useCache: true, acceptEncoding: undefined, token: TOKEN },
   ]);
@@ -339,7 +339,7 @@ test.each([
 
   const written = await writeRecord(store);
 
-  expect(written.outcome).toBe(outcome as string);
+  expect(written.outcome as string).toBe(outcome);
 });
 
 test("the same instant written another way is the same time", async () => {

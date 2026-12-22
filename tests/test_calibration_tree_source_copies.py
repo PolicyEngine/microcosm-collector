@@ -1156,8 +1156,19 @@ def reported_copies(
         hugging_face=hugging_face_with({(US_RELEASES, RELEASE_COMMIT): folders})
     )
     copies.bun.store = store_manifest("us", entries)
-    for entry in entries:
+    for build, entry in zip(builds, entries, strict=True):
         copies.bun.copies[("us", entry["buildArtifactId"])] = stored_copies(stored)
+        # Each tree was built from all four of its folder's tree files.
+        copies.bun.tree_sources[entry["buildArtifactId"]] = recorded(
+            f"releases/{US_RELEASE}/{build}",
+            RELEASE_CONTENTS,
+            [
+                "calibrationDiagnostics",
+                "buildManifest",
+                "releaseManifest",
+                "demographics",
+            ],
+        )
     return copies, entries
 
 
