@@ -1826,7 +1826,8 @@ same check when they copy a report from a release folder.
   whether it became the latest. `source_file_conflicts`, present only when
   there are some, names the copies left as stored because they hold other
   bytes; a result with `already_stored` names them too, and a rejection's
-  message does.
+  message does. `verification_report_left_out`, present only when the
+  build's verification report was not copied, says why.
   The worker refusing the files (`calibration_tree_unbuildable`), or the
   build being refused when the store holds no tree for it (below;
   `calibration_tree_refused`: another build already recorded for the same
@@ -1938,7 +1939,9 @@ and the Blob token, and keeps the record of the submission accepted last: it
 reads the stored record past the cache, keeps it when it was accepted later, or
 at the same time by a submission whose ID sorts after or equals this one, and
 otherwise replaces only the version it read, so reprocessing an older
-submission never replaces a newer change's record. After another writer's
+submission never replaces a newer change's record. `acceptedAt` is in whole
+seconds, so of two submissions accepted in the same second, the one whose
+submission ID sorts last stays. After another writer's
 change it starts again from the read, for at most three writes. The result's
 `promotion_record` gives the `outcome` (`stored`, `replaced` or `kept`) and the
 `path`. A failure fails the attempt before the latest moves, so it runs again.
@@ -2190,8 +2193,9 @@ execution; the remaining ones are `deferred`.
 **Outcomes.** The command prints one JSON document for each entry, with its
 country, kind, release ID or run, repo, commit, `created_at`, `make_latest`,
 outcome and reason, production's build ID, the build ID built or stored,
-`matches_production`, the parts uploaded and kept, `made_latest` and
-`incomplete`:
+`matches_production`, the parts uploaded and kept,
+`verification_report_left_out` (why the build's verification report was not
+copied, or `null`), `made_latest` and `incomplete`:
 
 | Outcome | Means | Final |
 |---|---|---|
@@ -2608,7 +2612,8 @@ run's document also has `run_files`, what became of its copies (`copied`,
 `unchanged`, `would_copy`, `deferred` or `error`, the last two leaving the run
 incomplete), `copied_run_files` and `run_files_reason`, and the summary's
 `run_files` counts those results. `replaced_build_artifact_id` names the stored
-tree a new one replaced.
+tree a new one replaced, and `verification_report_left_out` why a build's
+verification report was not copied, or is `null`.
 
 Each build's outcome:
 

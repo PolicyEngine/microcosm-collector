@@ -497,13 +497,12 @@ def test_a_build_the_store_holds_is_already_stored_and_none_of_its_files_is_read
     # The stand-in for the source-copy command, so the catch-up's copy step runs.
     reconciliation.bun = SourceCopyBun()
     stored = {
+        **release_entry(
+            OLDER_ID,
+            commit=head_commit(reconciliation.hugging_face, US_RELEASES),
+            repo=US_RELEASES,
+        ),
         "buildArtifactId": "a" * 64,
-        "kind": "release",
-        "releaseId": OLDER_ID,
-        "stagingRunId": None,
-        "hfRepo": US_RELEASES,
-        "hfCommitSha": "9" * 40,
-        "createdAt": "2026-10-19T08:33:23.000Z",
     }
     reconciliation.bun.store = store_manifest("us", [stored])
 
@@ -514,7 +513,12 @@ def test_a_build_the_store_holds_is_already_stored_and_none_of_its_files_is_read
         (OLDER_ID, "already_stored"),
     ]
     assert outcome_of(outcomes, OLDER_ID).build_artifact_id == "a" * 64
-    # Its folder may be listed for a missing report copy; no file of it is read.
+    # Its folder is listed for a missing report copy, and holds none; no file of
+    # it is read.
+    assert [
+        (outcome.build_artifact_id, outcome.outcome)
+        for outcome in source_file_outcomes(reconciliation)
+    ] == [("a" * 64, "complete")]
     assert not any(
         OLDER_BUILD in path for path in reconciliation.hugging_face.downloaded_paths()
     )

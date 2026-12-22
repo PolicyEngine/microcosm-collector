@@ -356,7 +356,7 @@ means UTF-8, keys sorted, no whitespace, non-ASCII characters escaped.
 | Identifier | Derivation |
 |---|---|
 | `files_sha256` | SHA-256 of the canonical JSON of `files`, sorted by `name`, each with exactly `name`, `role`, `size`, `sha256` |
-| `submission_id` | `sub-` + the first 32 hex characters of the SHA-256 of the canonical JSON of `{contract_version, kind, licensed_data, provenance, files}` (files sorted by name). The hashed `provenance` always holds all five keys, with `null` written as JSON `null`; `huggingface`, when present, holds exactly its three keys. |
+| `submission_id` | `sub-` + the first 32 hex characters of the SHA-256 of the canonical JSON of `{contract_version, kind, licensed_data, provenance, files}` (files sorted by name). The hashed `provenance` always holds all five keys, with `null` written as JSON `null`, and `promotion` only when it is not `null`; `huggingface`, when present, holds exactly its three keys. |
 | `job_id` | `job-` + the first 32 hex characters of the SHA-256 of the canonical JSON of `{submission_id, job_type, processing_round}`. `job_type` is the kind. `processing_round` is `1` for the job completion records, and one more for each reprocessing (see "Reprocessing"). |
 | Cloud Task name | `<job_id>-<dispatch number>`, counting dispatches from 1 within the job |
 | Object name | `submissions/<submission_id>/<name>` in the intake bucket |

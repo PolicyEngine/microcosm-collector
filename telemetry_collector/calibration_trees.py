@@ -1485,7 +1485,7 @@ def copy_releases_record(
 
 
 @dataclass(frozen=True)
-class StoredPromotionRecord:
+class WrittenPromotionRecord:
     """What the promotion record command did with a submission's promotion."""
 
     #: ``stored`` (the build's first record), ``replaced`` (an earlier
@@ -1504,7 +1504,7 @@ def store_promotion_record(
     blob_token: str,
     bun: str = "bun",
     run_command: CommandRunner = run_bun,
-) -> StoredPromotionRecord:
+) -> WrittenPromotionRecord:
     """Store ``submission``'s ``provenance.promotion`` in the tree store.
 
     The record goes to ``calibration-tree-sources/<country>/promotions/
@@ -1557,7 +1557,7 @@ def store_promotion_record(
         raise CalibrationTreeCommandError(
             "The promotion record command printed no outcome and path."
         )
-    return StoredPromotionRecord(outcome=outcome, path=path)
+    return WrittenPromotionRecord(outcome=outcome, path=path)
 
 
 def calibration_tree_latest_handler(

@@ -189,7 +189,8 @@ promotion's five fields), or `null` when the build has none. A record that
 breaks the rules or names another build throws. The same module is the command
 the collector writes a record with; it keeps the record of the submission
 accepted last, so reprocessing an older submission never replaces a newer
-change's record. Its opening comment describes the request and its exit codes.
+change's record; of two accepted in the same second, the one whose submission
+ID sorts last stays. Its opening comment describes the request and its exit codes.
 
 ## Development
 
