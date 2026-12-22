@@ -724,3 +724,59 @@ test("a run without a run manifest copy whose progress is structured reads its t
   expect(copied?.progress).not.toBeNull();
   expect(copied?.reform_validation).toBeNull();
 });
+
+// The dashboard pins a published version of this package, whose index parser
+// is this one at 0.1.6 (L174–189 of staging-run-files.ts at 9873ce9), unchanged
+// through 0.1.9. An index that the collector writes with staged bundles must
+// still parse with it, so a collector deployed before the dashboard's package
+// update breaks no page.
+function parseStagingRunFilesIndexAt016(value: unknown, country: string) {
+  if (!value || typeof value !== "object" || Array.isArray(value)) {
+    throw new Error("The staging run files index must be a JSON object.");
+  }
+  const index = value as { schemaVersion?: unknown; country?: unknown; runs?: unknown };
+  if (index.schemaVersion !== 1) {
+    throw new Error(`The staging run files index has schema version ${String(index.schemaVersion)}.`);
+  }
+  if (index.country !== country) {
+    throw new Error(`The staging run files index is for country ${String(index.country)}.`);
+  }
+  if (!index.runs || typeof index.runs !== "object" || Array.isArray(index.runs)) {
+    throw new Error("The staging run files index has no runs.");
+  }
+  return index;
+}
+
+test("an index with staged bundles parses with the 0.1.6 rules", async () => {
+  const { loadCopiedStagingRuns, stagingRunFilesIndexPath } = await runFiles();
+  const store = new InMemoryBlobStore();
+  await publish(store, "uk", [structuredRun()]);
+  const index = store.json(stagingRunFilesIndexPath("uk"));
+  index.stagedBundles = {
+    [STRUCTURED_RUN]: {
+      runId: STRUCTURED_RUN,
+      hfCommitSha: HF_COMMIT,
+      stagedAt: "2026-11-19T11:00:00.000Z",
+      copiedAt: NOW,
+      folderFingerprint: FINGERPRINT,
+      files: {},
+      summary: {
+        verdict: null,
+        releaseCandidate: null,
+        release: null,
+        build: null,
+        modes: null,
+        blocking: null,
+        expiresAt: null,
+      },
+      problem: "no staged_manifest.json",
+      treeCheck: null,
+    },
+  };
+  store.store(stagingRunFilesIndexPath("uk"), new TextEncoder().encode(JSON.stringify(index)));
+  const stored = store.json(stagingRunFilesIndexPath("uk"));
+
+  expect(parseStagingRunFilesIndexAt016(stored, "uk").runs).toEqual(index.runs);
+  const listed = await loadCopiedStagingRuns({ country: "uk", token: TOKEN, client: store.client() });
+  expect(listed.runs.map((run: { run_id: string }) => run.run_id)).toEqual([STRUCTURED_RUN]);
+});
