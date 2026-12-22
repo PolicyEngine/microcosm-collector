@@ -1010,6 +1010,7 @@ def test_the_reconcile_command_prints_one_document_per_entry_then_the_summary(
             "incomplete_sources": [],
             "latest": None,
             "releases_record": None,
+            "source_files": None,
         }
     }
 
@@ -1170,6 +1171,61 @@ def test_a_copy_step_that_failed_makes_the_command_exit_1(
     summary = json.loads(capsys.readouterr().out.splitlines()[-1])["summary"]
     assert summary["incomplete"] is True
     assert summary["releases_record"]["outcome"] == "error"
+
+
+def test_the_reconcile_command_prints_each_report_copy_and_counts_it(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    stored_release = {
+        **BUILT_RELEASE,
+        "outcome": "already_stored",
+        "source_id": "microcosm-us-2025/us-calibration-attempt-0",
+        "build_artifact_id": "e" * 64,
+    }
+    copied = source_files_outcome(
+        country="us",
+        outcome="copied",
+        kind="release",
+        source_id=stored_release["source_id"],
+        build_artifact_id="e" * 64,
+        files={"verification_report.json": "copied"},
+    )
+    stand_in_reconciliation(monkeypatch, [stored_release, copied])
+
+    exit_status = operations.main(
+        [RECONCILE_COMMAND, "--country", "us", "--kind", "release"]
+    )
+
+    assert exit_status == 0
+    printed = [json.loads(text) for text in capsys.readouterr().out.splitlines()]
+    assert printed[1] == {"source_files": copied.to_json()}
+    assert printed[-1]["summary"]["source_files"] == {
+        "outcomes": {"copied": 1},
+        "files": {"copied": 1},
+        "incomplete": False,
+        "incomplete_builds": [],
+    }
+
+
+def test_a_report_copy_that_fails_makes_the_reconcile_command_exit_1(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    failed = source_files_outcome(
+        country="us",
+        outcome="error",
+        reason="The stored copies could not be listed.",
+        incomplete=True,
+    )
+    stand_in_reconciliation(monkeypatch, [BUILT_RELEASE, failed])
+
+    exit_status = operations.main(
+        [RECONCILE_COMMAND, "--country", "us", "--kind", "release"]
+    )
+
+    assert exit_status == 1
+    summary = json.loads(capsys.readouterr().out.splitlines()[-1])["summary"]
+    assert summary["incomplete"] is True
+    assert summary["source_files"]["incomplete"] is True
 
 
 def test_the_reconcile_command_copies_releases_json_with_the_worker_job_s_tokens(

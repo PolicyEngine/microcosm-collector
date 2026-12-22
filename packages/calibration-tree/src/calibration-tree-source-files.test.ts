@@ -48,6 +48,7 @@ test("each original file has its own path, apart from everything under calibrati
     `calibration-tree-sources/us/${BUILD_ID}/demographics.json.gz`,
     `calibration-tree-sources/us/${BUILD_ID}/parent_build_manifest.json.gz`,
     `calibration-tree-sources/us/${BUILD_ID}/reform_validation.json.gz`,
+    `calibration-tree-sources/us/${BUILD_ID}/verification_report.json.gz`,
   ]);
 });
 

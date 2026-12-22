@@ -68,7 +68,9 @@ and summary on that request's row of ``calibration_tree_build_requests``.
 ``--dry-run``. It needs ``DATABASE_URL`` (for its locks, the submissions it
 skips and the request's row), ``COLLECTOR_HF_READ_TOKEN`` and
 ``COLLECTOR_CALIBRATION_TREE_BLOB_TOKEN``, which the worker job has. It
-prints one document for each build, then a summary, and exits 1 when the run
+prints one document for each build, one under ``source_files`` for each
+release build found already stored whose verification report copy it looked
+for, then a summary, and exits 1 when the run
 is incomplete: a build ended in an error or was deferred past the time limit,
 a repo or the store's manifest could not be read, or another execution held
 the country's and kind's lock past the 15-minute wait; and 2 for an argument
@@ -130,6 +132,7 @@ from telemetry_collector import (
     calibration_tree_backfill,
     calibration_tree_builds,
     calibration_tree_reconciliation,
+    calibration_tree_source_copies,
     calibration_tree_store_backfill,
     calibration_trees,
     past_builds,
@@ -625,6 +628,7 @@ def _reconcile_calibration_trees(database_url: str, options: argparse.Namespace)
         calibration_tree_reconciliation.ReconcileOutcome
         | calibration_tree_reconciliation.LatestStep
         | calibration_tree_reconciliation.ReleasesRecordStep
+        | calibration_tree_source_copies.SourceFilesOutcome
     ] = []
 
     def summary_of_outcomes() -> dict[str, Any]:
@@ -681,7 +685,15 @@ def _reconcile_calibration_trees(database_url: str, options: argparse.Namespace)
                 # Each outcome is printed as it is produced, so a run that
                 # stops early still logs every build it finished.
                 for outcome in reconciled:
-                    _print_json(outcome.to_json())
+                    # A copy of a stored build's file prints under its step's
+                    # name, as the backfill prints it.
+                    _print_json(
+                        {"source_files": outcome.to_json()}
+                        if isinstance(
+                            outcome, calibration_tree_source_copies.SourceFilesOutcome
+                        )
+                        else outcome.to_json()
+                    )
                     outcomes.append(outcome)
             except Exception as error:
                 # The request's row records how the attempt ended before the

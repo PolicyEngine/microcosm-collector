@@ -4,8 +4,11 @@ Since the collector stores a gzip copy of each build's original files when it
 builds a tree (``calibration-tree-sources/<country>/<build ID>/<name>.gz``),
 builds stored before that have none, and a build first built from a
 submission has no copy of a file the submission did not carry, such as
-``parent_build_manifest.json`` or ``reform_validation.json``. This step of
-``backfill-calibration-trees`` adds them.
+``parent_build_manifest.json``, ``reform_validation.json`` or
+``verification_report.json``. This step of ``backfill-calibration-trees``
+adds them, and the release catch-up (``reconcile-calibration-trees --kind
+release``) runs it for the release builds it finds already stored, for their
+verification reports alone (``build_artifact_ids`` and ``roles``).
 
 **Which builds.** Every build in the store's own manifest, read once with the
 tree package's read-only manifest read, for the selected countries and kinds.
@@ -26,11 +29,14 @@ from (the diagnostics, ``build_manifest.json``, ``release_manifest.json`` and
 ``demographics.json``) is stored only when the stored tree's index records that
 file with the same SHA-256, so a copy is always a file the tree was built from;
 a file the index does not record is ``not_in_tree``, and one with another
-SHA-256 ``differs``. ``parent_build_manifest.json`` and
-``reform_validation.json`` have no record, so they are stored as the build's
-folder holds them at its commit (over 64 MiB, the backfill leaves them out),
-unless a structured run declares one with another SHA-256, which is
-``differs``. A
+SHA-256 ``differs``. ``parent_build_manifest.json``,
+``reform_validation.json`` and ``verification_report.json`` have no record, so
+they are stored as the build's folder holds them at its commit (over its
+role's limit, the backfill leaves one out), unless a structured run declares
+one with another SHA-256, which is ``differs``. A verification report is
+stored only for a release build it names, as a submission's is
+(``calibration_trees.verification_report_left_out``); any other is
+``left_out``, and the build's outcome says why. A
 file over 256 MiB is ``too_large`` and never downloaded. Each file is streamed
 to disk and checked against its listing, then the package's command stores
 the copies the store still lacks, and checks the index's record again. The
@@ -45,8 +51,8 @@ is written: no tree part, index or manifest.
 every file it was built from or copies has a copy (stored before, or by
 another writer meanwhile), ``copied`` when copies were stored for it,
 ``would_copy`` in a dry run, and ``not_copied`` when its missing copies can't be
-stored (they differ or are too large, or the store holds no tree for the
-build). A stored entry that fails the checks is ``invalid``; files that are not
+stored (they differ, are too large or are left out, or the store holds no tree
+for the build). A stored entry that fails the checks is ``invalid``; files that are not
 at its commit, or a commit Hugging Face no longer holds, ``not_found``. Those
 are final. An ``error`` (a failed read, download or command) and a
 ``deferred`` build, whose files are not looked for after the time limit, leave
@@ -56,7 +62,8 @@ A dry run reads the store's manifest, its copy listing, the Hugging Face
 listings, the small documents a staging run's files are found by and the
 index of each tree missing a copy, and reads a tree file, or a copied file a
 structured run declares, only when Hugging Face gives no SHA-256 for it (one
-stored without LFS); it stores nothing, takes no lock and has no
+stored without LFS), and a release build's verification report, to check it;
+it stores nothing, takes no lock and has no
 time limit. A file it does not read is compared by the SHA-256 Hugging Face
 gives for its bytes, so one whose recorded digest is of other text, such as a
 file starting with a byte-order mark, shows as ``differs`` where a real run
@@ -72,7 +79,7 @@ import re
 import tempfile
 import time
 from collections import Counter
-from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any, Final, Literal
@@ -95,9 +102,12 @@ from telemetry_collector.calibration_trees import (
     PACKAGE_DIRECTORY,
     PUBLICATION_TIMEOUT_SECONDS,
     CalibrationTreeCommandError,
+    TreeBuildPlan,
     TreeCommands,
     read_store_manifest,
     shortened_message,
+    verification_report_left_out,
+    verification_report_left_out_by_plan,
 )
 from telemetry_collector.huggingface_read import (
     HuggingFaceReader,
@@ -128,6 +138,7 @@ SourceFileStatus = Literal[
     "differs",
     "not_in_tree",
     "too_large",
+    "left_out",
 ]
 
 #: The name each original file's copy is stored under, by the worker's role
@@ -139,6 +150,7 @@ STORED_NAMES: Final = {
     "demographics": "demographics.json",
     "parent_build_manifest": "parent_build_manifest.json",
     "reform_validation": "reform_validation.json",
+    "verification_report": "verification_report.json",
 }
 #: The package's name for each file, as its command and a tree's index name it.
 PACKAGE_NAMES: Final = {
@@ -148,6 +160,7 @@ PACKAGE_NAMES: Final = {
     "demographics": "demographics",
     "parent_build_manifest": "parentBuildManifest",
     "reform_validation": "reformValidation",
+    "verification_report": "verificationReport",
 }
 #: The files a tree is built from, which its index records with their SHA-256.
 TREE_ROLES: Final = frozenset(
@@ -157,7 +170,9 @@ _SHA256: Final = re.compile(r"[0-9a-f]{64}")
 #: Hugging Face's error code for a commit the repo does not hold.
 _REVISION_NOT_FOUND: Final = "RevisionNotFound"
 #: A file whose copy this step can't store.
-_LEFT_OUT: Final = frozenset({"differs", "too_large"})
+_LEFT_OUT: Final = frozenset({"differs", "too_large", "left_out"})
+#: The copied file stored only for a release build it names.
+_REPORT_ROLE: Final = "verification_report"
 
 
 class SourceCopiesRefusedError(Exception):
@@ -308,6 +323,8 @@ class _SourceCopies:
     clock: Callable[[], float]
     started: float
     time_limit_seconds: float
+    #: The only roles looked at, or ``None`` for every role.
+    roles: frozenset[str] | None = None
 
     def build(
         self, country: str, stored: Mapping[str, Any], copies: frozenset[str]
@@ -383,6 +400,8 @@ class _SourceCopies:
         files: dict[str, SourceFileStatus] = {}
         missing: dict[str, SourceFile] = {}
         for role, source_file in source.files.items():
+            if self.roles is not None and role not in self.roles:
+                continue
             if STORED_NAMES[role] in copies:
                 files[STORED_NAMES[role]] = "stored"
             else:
@@ -406,11 +425,16 @@ class _SourceCopies:
                 **reported,
             )
         storable: dict[str, SourceFile] = {}
+        report_left_out: str | None = None
         for role, source_file in missing.items():
             name = STORED_NAMES[role]
             known = _known_sha256(source_file)
             if role in TREE_ROLES and role not in expected:
                 files[name] = "not_in_tree"
+            elif role == _REPORT_ROLE and (
+                report_left_out := verification_report_left_out_by_plan(source.plan)
+            ):
+                files[name] = "left_out"
             elif source_file.listed.size > backfill.MAX_SOURCE_FILE_BYTES:
                 files[name] = "too_large"
             elif (
@@ -426,10 +450,22 @@ class _SourceCopies:
                 storable[role] = source_file
         try:
             if self.dry_run:
-                self.check_without_downloading(storable, expected, files)
+                report_left_out = (
+                    self.check_without_downloading(
+                        source.plan, storable, expected, files
+                    )
+                    or report_left_out
+                )
             elif storable:
-                self.store(
-                    entry.country, entry.build_artifact_id, storable, expected, files
+                report_left_out = (
+                    self.store(
+                        source.plan,
+                        entry.build_artifact_id,
+                        storable,
+                        expected,
+                        files,
+                    )
+                    or report_left_out
                 )
         except SourceCopiesRefusedError as error:
             return SourceFilesOutcome(
@@ -444,7 +480,14 @@ class _SourceCopies:
                 **reported,
             )
         return SourceFilesOutcome(
-            outcome=self.outcome_of(files), files=files, **reported
+            outcome=self.outcome_of(files),
+            files=files,
+            reason=(
+                None
+                if report_left_out is None
+                else f"{STORED_NAMES[_REPORT_ROLE]} is left out: {report_left_out}"
+            ),
+            **reported,
         )
 
     def outcome_of(
@@ -481,13 +524,17 @@ class _SourceCopies:
 
     def check_without_downloading(
         self,
+        plan: TreeBuildPlan,
         storable: Mapping[str, SourceFile],
         expected: Mapping[str, str],
         files: dict[str, SourceFileStatus],
-    ) -> None:
+    ) -> str | None:
         """What a real run would store, as far as it can be told without
-        downloading a file Hugging Face gives a SHA-256 for."""
+        downloading a file Hugging Face gives a SHA-256 for. A verification
+        report is read, to check it as a real run does; the reason it is
+        left out is returned, if it is."""
 
+        report_left_out: str | None = None
         for role, source_file in storable.items():
             name = STORED_NAMES[role]
             declared = source_file.declared_sha256
@@ -514,18 +561,35 @@ class _SourceCopies:
                 if not _matches_record(content, expected[role]):
                     files[name] = "differs"
                     continue
+            if role == _REPORT_ROLE:
+                report_left_out = verification_report_left_out(
+                    plan,
+                    self.reader.read_file(
+                        source_file.dataset,
+                        source_file.listed.path,
+                        source_file.revision,
+                    ),
+                )
+                if report_left_out is not None:
+                    files[name] = "left_out"
+                    continue
             files[name] = "would_copy"
+        return report_left_out
 
     def store(
         self,
-        country: str,
+        plan: TreeBuildPlan,
         build_artifact_id: str,
         storable: Mapping[str, SourceFile],
         expected: Mapping[str, str],
         files: dict[str, SourceFileStatus],
-    ) -> None:
-        """Download the files, check them, and store the copies the store lacks."""
+    ) -> str | None:
+        """Download the files, check them, and store the copies the store
+        lacks. The reason a verification report is left out is returned, if
+        it is."""
 
+        country = plan.country
+        report_left_out: str | None = None
         with tempfile.TemporaryDirectory(
             prefix="calibration-tree-source-copies-"
         ) as directory:
@@ -551,6 +615,13 @@ class _SourceCopies:
                 ):
                     files[name] = "differs"
                     continue
+                if role == _REPORT_ROLE:
+                    report_left_out = verification_report_left_out(
+                        plan, downloaded.path.read_bytes()
+                    )
+                    if report_left_out is not None:
+                        files[name] = "left_out"
+                        continue
                 requested.append(
                     {
                         "file": PACKAGE_NAMES[role],
@@ -560,7 +631,7 @@ class _SourceCopies:
                 )
                 by_package_name[PACKAGE_NAMES[role]] = name
             if not requested:
-                return
+                return report_left_out
             request_path = root / "request.json"
             request_path.write_text(
                 json.dumps(
@@ -585,6 +656,7 @@ class _SourceCopies:
             package_name = refusal.get("file") if isinstance(refusal, dict) else None
             if package_name in by_package_name:
                 files[by_package_name[package_name]] = "differs"
+        return report_left_out
 
 
 def store_missing_source_files(
@@ -593,12 +665,19 @@ def store_missing_source_files(
     commands: TreeCommands,
     countries: Sequence[str],
     kinds: Sequence[str] = BUILD_KINDS,
+    build_artifact_ids: Collection[str] | None = None,
+    roles: Collection[str] | None = None,
     dry_run: bool = False,
     clock: Callable[[], float] = time.monotonic,
     time_limit_seconds: float = BUILD_TIME_LIMIT_SECONDS,
 ) -> Iterator[SourceFilesOutcome]:
     """Store the copies each build of the store's manifest lacks, yielding each
-    build's outcome, country by country in the manifest's order."""
+    build's outcome, country by country in the manifest's order.
+
+    ``build_artifact_ids`` limits it to those builds, and ``roles`` to those
+    files, by the worker's role names: another build is not looked at, and
+    another file is neither read nor named in an outcome.
+    """
 
     started = clock()
     try:
@@ -620,6 +699,7 @@ def store_missing_source_files(
         clock=clock,
         started=started,
         time_limit_seconds=time_limit_seconds,
+        roles=None if roles is None else frozenset(roles),
     )
     stored_countries = manifest.get("countries")
     for country in countries:
@@ -632,7 +712,12 @@ def store_missing_source_files(
         selected = [
             build
             for build in builds or []
-            if isinstance(build, dict) and build.get("kind") in kinds
+            if isinstance(build, dict)
+            and build.get("kind") in kinds
+            and (
+                build_artifact_ids is None
+                or build.get("buildArtifactId") in build_artifact_ids
+            )
         ]
         if not selected:
             continue

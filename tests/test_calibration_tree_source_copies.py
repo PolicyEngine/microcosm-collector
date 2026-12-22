@@ -46,6 +46,7 @@ from tests.test_calibration_tree_backfill import (
     RUN_ID,
     STAGING_COMMIT,
     UK_RELEASES,
+    US_RELEASE,
     US_RELEASES,
     US_STAGING,
     US_TAG,
@@ -92,6 +93,8 @@ TREE_FILES = (
     "demographics.json",
 )
 COPIED_FILES = ("parent_build_manifest.json", "reform_validation.json")
+#: The stand-in copy command's names: ``STORED_NAMES`` and the report's.
+COPY_NAMES = {**STORED_NAMES, "verificationReport": "verification_report.json"}
 
 
 def copies_module() -> ModuleType:
@@ -220,7 +223,7 @@ class SourceCopyBun(StandInBun):
             "refused": [],
         }
         for file in request["files"]:
-            name = STORED_NAMES[file["file"]]
+            name = COPY_NAMES[file["file"]]
             content = call["contents"][file["file"]]
             if file["file"] in self.refused:
                 answer["refused"].append(
@@ -629,6 +632,30 @@ def test_a_stored_staged_bundle_gets_a_copy_of_its_diagnostics() -> None:
         hugging_face=hugging_face_with(
             {
                 (US_RELEASES, BUNDLE_COMMIT): {
+                    f"staged/{RUN_ID}/calibration_diagnostics.json": DIAGNOSTICS
+                }
+            }
+        )
+    )
+    copies.bun.store = store_manifest("us", [entry])
+    copies.bun.tree_sources[entry["buildArtifactId"]] = recorded(
+        f"staged/{RUN_ID}", RELEASE_CONTENTS, ["calibrationDiagnostics"]
+    )
+
+    [outcome] = copies.run()
+
+    assert outcome.outcome == "copied"
+    assert outcome.files == {"calibration_diagnostics.json": "copied"}
+
+
+def test_a_stored_staged_bundle_in_the_staging_repo_gets_a_copy_of_its_diagnostics() -> (
+    None
+):
+    entry = staging_entry(RUN_ID, repo=US_STAGING, commit=STAGING_COMMIT)
+    copies = Copies(
+        hugging_face=hugging_face_with(
+            {
+                (US_STAGING, STAGING_COMMIT): {
                     f"staged/{RUN_ID}/calibration_diagnostics.json": DIAGNOSTICS
                 }
             }
@@ -1106,3 +1133,202 @@ def test_the_summary_counts_builds_and_files_and_lists_incomplete_builds() -> No
             }
         ],
     }
+
+
+# Verification reports ---------------------------------------------------------
+
+#: A build of US_RELEASE, stored in its own folder ``<release>/<build>``.
+REPORTED_BUILD = "us-calibration-attempt-20261020T090000Z-0a1b2c3d"
+OTHER_REPORTED_BUILD = "us-calibration-attempt-20261021T090000Z-4e5f6a7b"
+
+
+def us_report(build: str = REPORTED_BUILD, **changes: Any) -> bytes:
+    """A verification report of ``build`` in ``US_RELEASE``."""
+
+    return json.dumps(
+        {
+            "schema_version": 1,
+            "kind": "microcosm_verification_report",
+            "country": "us",
+            "release": US_RELEASE,
+            "build": build,
+            **changes,
+        }
+    ).encode()
+
+
+def reported_folder(build: str, report: bytes) -> dict[str, bytes]:
+    """``build``'s folder in ``US_RELEASE``, with every original file and ``report``."""
+
+    directory = f"{US_RELEASE}/{build}"
+    return full_release_folder(directory) | {
+        f"releases/{directory}/verification_report.json": report
+    }
+
+
+def reported_copies(
+    builds: Mapping[str, bytes], *, stored: Sequence[str] = ()
+) -> tuple[Copies, list[dict[str, Any]]]:
+    """A store holding a release build of each of ``builds``, each folder
+    holding its report; each build has the copies ``stored`` names."""
+
+    entries = [release_entry(f"{US_RELEASE}/{build}") for build in builds]
+    folders: dict[str, bytes] = {}
+    for build, report in builds.items():
+        folders |= reported_folder(build, report)
+    copies = Copies(
+        hugging_face=hugging_face_with({(US_RELEASES, RELEASE_COMMIT): folders})
+    )
+    copies.bun.store = store_manifest("us", entries)
+    for build, entry in zip(builds, entries, strict=True):
+        copies.bun.copies[("us", entry["buildArtifactId"])] = stored_copies(stored)
+        # Each tree was built from all four of its folder's tree files.
+        copies.bun.tree_sources[entry["buildArtifactId"]] = recorded(
+            f"releases/{US_RELEASE}/{build}",
+            RELEASE_CONTENTS,
+            [
+                "calibrationDiagnostics",
+                "buildManifest",
+                "releaseManifest",
+                "demographics",
+            ],
+        )
+    return copies, entries
+
+
+def test_a_release_build_s_report_is_copied_with_its_other_files() -> None:
+    copies, [entry] = reported_copies({REPORTED_BUILD: us_report()})
+
+    [outcome] = copies.run()
+
+    assert outcome.outcome == "copied"
+    assert outcome.files == {
+        **{name: "copied" for name in STORED_NAMES.values()},
+        "verification_report.json": "copied",
+    }
+    [store] = copies.bun.steps("copies store")
+    assert store["contents"]["verificationReport"] == us_report()
+    assert (
+        copies.bun.copies[("us", entry["buildArtifactId"])]["verification_report.json"]
+        == us_report()
+    )
+
+
+def test_only_the_named_builds_and_roles_are_copied() -> None:
+    copies, [named, other] = reported_copies(
+        {
+            REPORTED_BUILD: us_report(),
+            OTHER_REPORTED_BUILD: us_report(OTHER_REPORTED_BUILD),
+        }
+    )
+
+    outcomes = copies.run(
+        build_artifact_ids=[named["buildArtifactId"]],
+        roles=["verification_report"],
+    )
+
+    [outcome] = outcomes
+    assert outcome.build_artifact_id == named["buildArtifactId"]
+    assert outcome.outcome == "copied"
+    # The build's other missing copies are neither read nor counted.
+    assert outcome.files == {"verification_report.json": "copied"}
+    [store] = copies.bun.steps("copies store")
+    assert store["contents"] == {"verificationReport": us_report()}
+    assert copies.hugging_face.downloaded_paths() == [
+        f"releases/{US_RELEASE}/{REPORTED_BUILD}/verification_report.json"
+    ]
+    assert not any(
+        OTHER_REPORTED_BUILD in path
+        for path in [request.url.path for request in copies.hugging_face.requests]
+    )
+    assert copies.bun.copies[("us", other["buildArtifactId"])] == {}
+
+
+def test_a_build_whose_named_role_is_stored_is_complete_and_downloads_nothing() -> None:
+    copies, [entry] = reported_copies({REPORTED_BUILD: us_report()})
+    copies.bun.copies[("us", entry["buildArtifactId"])] = {
+        "verification_report.json": us_report()
+    }
+
+    [outcome] = copies.run(
+        build_artifact_ids=[entry["buildArtifactId"]], roles=["verification_report"]
+    )
+
+    assert outcome.outcome == "complete"
+    assert outcome.files == {"verification_report.json": "stored"}
+    assert copies.hugging_face.downloaded_paths() == []
+    assert copies.bun.steps("copies sources") == []
+    assert copies.bun.steps("copies store") == []
+
+
+@pytest.mark.parametrize(
+    "report",
+    [
+        us_report(OTHER_REPORTED_BUILD),
+        us_report(release="microcosm-us-2026"),
+        us_report(country="uk"),
+        us_report(kind="microcosm_other_report"),
+        b"not json",
+    ],
+    ids=[
+        "another-build",
+        "another-release",
+        "another-country",
+        "another-kind",
+        "not-json",
+    ],
+)
+@pytest.mark.parametrize("dry_run", [False, True], ids=["real-run", "dry-run"])
+def test_a_report_naming_another_build_is_not_copied(
+    report: bytes, dry_run: bool
+) -> None:
+    every_other_copy = list(STORED_NAMES.values())
+    copies, [entry] = reported_copies({REPORTED_BUILD: report}, stored=every_other_copy)
+
+    [outcome] = copies.run(dry_run=dry_run)
+
+    assert outcome.outcome == "not_copied"
+    assert outcome.files == {
+        **{name: "stored" for name in every_other_copy},
+        "verification_report.json": "left_out",
+    }
+    assert isinstance(outcome.reason, str) and outcome.reason
+    assert copies.bun.steps("copies store") == []
+    assert (
+        "verification_report.json"
+        not in (copies.bun.copies[("us", entry["buildArtifactId"])])
+    )
+
+
+def test_a_report_in_a_build_without_a_release_folder_is_not_copied() -> None:
+    files = full_release_folder() | {
+        f"releases/{US_TAG}/verification_report.json": us_report(US_TAG)
+    }
+    copies, entry = release_copies(
+        files, stored=stored_copies(list(STORED_NAMES.values()))
+    )
+
+    [outcome] = copies.run()
+
+    assert outcome.outcome == "not_copied"
+    assert outcome.files["verification_report.json"] == "left_out"
+    assert outcome.reason is not None and "no release folder" in outcome.reason
+    assert copies.bun.steps("copies store") == []
+
+
+def test_a_staging_run_s_report_is_not_copied() -> None:
+    entry = staging_entry(RUN_ID)
+    run_folder = schema_1_run(RUN_ID) | {
+        f"runs/{RUN_ID}/verification_report.json": us_report(RUN_ID)
+    }
+    copies = Copies(
+        hugging_face=hugging_face_with({(US_STAGING, STAGING_COMMIT): run_folder})
+    )
+    copies.bun.store = store_manifest("us", [entry])
+
+    [outcome] = copies.run()
+
+    assert outcome.files["verification_report.json"] == "left_out"
+    assert outcome.files["calibration_diagnostics.json"] == "copied"
+    [store] = copies.bun.steps("copies store")
+    assert "verificationReport" not in store["contents"]

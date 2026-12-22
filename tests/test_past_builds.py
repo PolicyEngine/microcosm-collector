@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import importlib
 import importlib.util
+import inspect
 import json
 from collections.abc import Sequence
 from datetime import UTC, datetime
@@ -22,7 +23,7 @@ import httpx
 import pytest
 
 from telemetry_collector import operations
-from telemetry_collector.calibration_trees import RELEASE_REPOS
+from telemetry_collector.calibration_trees import RELEASE_REPOS, STAGING_REPOS
 from telemetry_collector.database import (
     TelemetryEvent,
     TelemetryProducer,
@@ -40,6 +41,7 @@ from tests.huggingface_fakes import FakeHuggingFace
 
 PAST_BUILDS_MODULE = "telemetry_collector.past_builds"
 UK_RELEASES = "policyengine/populace-uk-private"
+UK_STAGING = "policyengine/populace-uk-staging"
 READ_TOKEN = "hf_collector_read_token"
 INVENTORY_TIME = datetime(2026, 11, 11, 12, 0, tzinfo=UTC)
 
@@ -170,6 +172,7 @@ def list_builds(
             classifier,
             clock=lambda: INVENTORY_TIME,
             release_datasets={"uk": UK_RELEASES},
+            staging_datasets={},
         )
     return inventory, hugging_face
 
@@ -489,6 +492,54 @@ def test_every_read_is_pinned_to_the_dataset_head_commit() -> None:
     assert all(f"/{head_commit}" in read_path for read_path in pinned_reads)
 
 
+def test_staged_folders_in_staging_repos_are_listed() -> None:
+    module = past_builds_module()
+    assert "staging_datasets" in inspect.signature(module.list_past_builds).parameters
+    hugging_face = FakeHuggingFace(token=READ_TOKEN)
+    hugging_face.add_dataset(
+        UK_RELEASES, staged_folder("uk-run-1", COMMIT_AFTER_1151, ALL_GRAPH_FILES)
+    )
+    hugging_face.add_dataset(
+        UK_STAGING,
+        {
+            # The same run ID as the release repo's folder, which is kept.
+            **staged_folder("uk-run-1", COMMIT_AFTER_1151),
+            **staged_folder("uk-run-2", COMMIT_AFTER_1151, SCHEMA_WITHOUT_OVERLAY),
+            # A run folder is no staged build.
+            "runs/uk-run-3/progress.json": b"{}",
+        },
+    )
+    reader = HuggingFaceReader.from_environment(
+        {TOKEN_VARIABLE: READ_TOKEN}, client=hugging_face.client()
+    )
+
+    with module.GitHubCommitClassifier(client=FakeGitHub().client()) as classifier:
+        inventory = module.list_past_builds(
+            reader,
+            (),
+            classifier,
+            clock=lambda: INVENTORY_TIME,
+            release_datasets={"uk": UK_RELEASES},
+            staging_datasets={"uk": UK_STAGING},
+        )
+
+    staging_head = hugging_face.datasets[UK_STAGING].head_commit
+    assert inventory.dataset_revisions == {
+        UK_RELEASES: hugging_face.datasets[UK_RELEASES].head_commit,
+        UK_STAGING: staging_head,
+    }
+    builds = builds_by_run_id(inventory)
+    assert sorted(builds) == ["uk-run-1", "uk-run-2"]
+    assert builds["uk-run-1"].dataset == UK_RELEASES
+    assert builds["uk-run-1"].rebuild == "full"
+    assert (builds["uk-run-2"].dataset, builds["uk-run-2"].revision) == (
+        UK_STAGING,
+        staging_head,
+    )
+    assert builds["uk-run-2"].staged_folder == "staged/uk-run-2"
+    assert builds["uk-run-2"].rebuild == "declaration_only"
+
+
 def test_recorded_runs_are_read_from_the_telemetry_runs_table(
     postgres_url: str,
 ) -> None:
@@ -593,7 +644,7 @@ def stand_in_past_builds_services(monkeypatch: pytest.MonkeyPatch) -> dict[str, 
     module = past_builds_module()
     constructed: dict[str, Any] = {}
     hugging_face = FakeHuggingFace(token=READ_TOKEN)
-    for dataset in RELEASE_REPOS.values():
+    for dataset in [*RELEASE_REPOS.values(), *STAGING_REPOS.values()]:
         staged_files = (
             staged_folder("uk-run-1", COMMIT_AFTER_1151, ALL_GRAPH_FILES)
             if dataset == UK_RELEASES
@@ -651,7 +702,10 @@ def test_the_past_builds_command_prints_the_inventory(
     summary_line, *build_lines = capsys.readouterr().out.splitlines()
     summary = json.loads(summary_line)
     assert set(summary) == {"created_at", "dataset_revisions", "counts"}
-    assert set(summary["dataset_revisions"]) == set(RELEASE_REPOS.values())
+    assert set(summary["dataset_revisions"]) == {
+        *RELEASE_REPOS.values(),
+        *STAGING_REPOS.values(),
+    }
     assert summary["counts"]["rebuild"]["full"] == 1
     (build,) = [json.loads(build_line) for build_line in build_lines]
     assert build["run_id"] == "uk-run-1"

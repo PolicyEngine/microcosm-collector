@@ -14,8 +14,10 @@ from telemetry_collector.submissions import (
     MAX_FILES_PER_SUBMISSION,
     MAX_JOB_ATTEMPTS,
     MAX_JOB_DISPATCHES,
+    MEBIBYTE,
     ROLE_RULES,
     SUBMISSION_STATUSES,
+    RoleRule,
     SubmissionRequest,
     canonical_json,
     derive_job_id,
@@ -698,3 +700,341 @@ def test_null_provenance_fields_are_hashed_as_json_null() -> None:
     assert derive_submission_id(SubmissionRequest.model_validate(submission)) == (
         "sub-" + hashlib.sha256(hashed_form).hexdigest()[:32]
     )
+
+
+@pytest.mark.parametrize(
+    ("make_request", "submission_id"),
+    [
+        (calibration_submission, "sub-7dd8c1e9b864b9df3ac050a2910dcebf"),
+        (orrery_submission, "sub-b9d8f9ceebd05d356237c4c24be3d349"),
+        (releases_record_submission, "sub-d9631e2f439416835784bb726c27dacb"),
+    ],
+    ids=["calibration-diagnostics", "orrery-inputs", "releases-record"],
+)
+def test_submission_ids_without_reports_or_promotions_are_unchanged(
+    make_request: Any, submission_id: str
+) -> None:
+    # The IDs derive_submission_id gave at ac16b41, before a submission could
+    # carry a verification report or provenance.promotion: a request without
+    # either keeps the ID it had then, so no stored submission's ID changes.
+    request = SubmissionRequest.model_validate(make_request())
+
+    assert derive_submission_id(request) == submission_id
+    assert set(request.provenance.model_dump(mode="json")) == {
+        "run_id",
+        "build_id",
+        "country_code",
+        "release",
+        "huggingface",
+    }
+
+
+def test_a_null_promotion_keeps_the_submission_id() -> None:
+    submission = releases_record_submission()
+    submission["provenance"]["promotion"] = None
+
+    request = SubmissionRequest.model_validate(submission)
+
+    assert derive_submission_id(request) == "sub-d9631e2f439416835784bb726c27dacb"
+
+
+# Verification reports ------------------------------------------------------------
+
+VERIFICATION_REPORT_LIMIT = 4 * MEBIBYTE
+
+
+def verification_report_file(size: int = 2048) -> dict[str, Any]:
+    return {
+        "name": "verification_report.json",
+        "role": "verification_report",
+        "size": size,
+        "sha256": "9" * 64,
+    }
+
+
+def released_calibration_submission() -> dict[str, Any]:
+    """A release build's own submission: its build folder, naming its release."""
+
+    submission = calibration_submission()
+    submission["provenance"].update(
+        release=UK_NATIONAL_RELEASE,
+        huggingface={
+            "repo": "policyengine/populace-uk-private",
+            "commit": "0123456789abcdef0123456789abcdef01234567",
+            "folder": f"releases/{UK_NATIONAL_RELEASE}/{PROMOTED_BUILD}",
+        },
+    )
+    submission["provenance"]["build_id"] = PROMOTED_BUILD
+    return submission
+
+
+def test_calibration_diagnostics_takes_one_verification_report() -> None:
+    assert ROLE_RULES["calibration-diagnostics"].get("verification_report") == (
+        RoleRule(0, 1, VERIFICATION_REPORT_LIMIT)
+    )
+    released = released_calibration_submission()
+    released["files"].append(verification_report_file(VERIFICATION_REPORT_LIMIT))
+    # A staged bundle names no release when its staged manifest's release is
+    # not a release role's; its submission is accepted with its report too.
+    staged = calibration_submission()
+    assert staged["provenance"]["release"] is None
+    staged["files"].append(verification_report_file())
+    over_the_limit = calibration_submission()
+    over_the_limit["files"].append(
+        verification_report_file(VERIFICATION_REPORT_LIMIT + 1)
+    )
+    two_reports = calibration_submission()
+    two_reports["files"] += [
+        verification_report_file(),
+        {**verification_report_file(), "name": "verification_report_2.json"},
+    ]
+
+    assert validation_messages(released) == []
+    assert validation_messages(staged) == []
+    assert validation_messages(calibration_submission()) == []
+    assert any(
+        "exceeds the verification_report limit" in message
+        for message in validation_messages(over_the_limit)
+    )
+    assert any(
+        "at most 1 verification_report" in message
+        for message in validation_messages(two_reports)
+    )
+
+
+# Promotions -------------------------------------------------------------------------
+
+#: The build that was current before the change.
+EARLIER_BUILD = "uk-frs-calibration-attempt-20261001T000000Z-0a1b2c3d"
+REPORT_SHA256 = "9" * 64
+
+
+def promotion(**changes: Any) -> dict[str, Any]:
+    """A promotion of ``PROMOTED_BUILD`` over ``EARLIER_BUILD``, naming its report."""
+
+    return {
+        "change": "promote",
+        "previous_current": EARLIER_BUILD,
+        "withdrawn_build": None,
+        "verification_report_sha256": REPORT_SHA256,
+        "forced_reason": None,
+        **changes,
+    }
+
+
+def withdrawal(**changes: Any) -> dict[str, Any]:
+    """The withdrawal of ``EARLIER_BUILD``, after which ``PROMOTED_BUILD`` is current."""
+
+    return promotion(
+        **{
+            "change": "withdraw",
+            "withdrawn_build": EARLIER_BUILD,
+            "verification_report_sha256": None,
+            **changes,
+        }
+    )
+
+
+PROMOTION_CASES = [
+    # Accepted: a report, a reason, both or neither.
+    ("promote-with-report", releases_record_submission, promotion(), None),
+    (
+        "promote-with-report-and-reason",
+        releases_record_submission,
+        promotion(forced_reason="The verification failed on a known target."),
+        None,
+    ),
+    (
+        "promote-with-reason-only",
+        releases_record_submission,
+        promotion(
+            verification_report_sha256=None,
+            forced_reason="Roll back to a build made before verification reports.",
+        ),
+        None,
+    ),
+    (
+        "promote-with-neither",
+        releases_record_submission,
+        promotion(verification_report_sha256=None),
+        None,
+    ),
+    (
+        "publish-of-a-first-build",
+        releases_record_submission,
+        promotion(change="publish", previous_current=None),
+        None,
+    ),
+    ("withdraw", releases_record_submission, withdrawal(), None),
+    (
+        "reason-of-500-characters",
+        releases_record_submission,
+        promotion(forced_reason="r" * 500),
+        None,
+    ),
+    # str.strip() leaves U+FEFF, which is not white space to Python; the
+    # package's promotion record command must accept the same reasons.
+    (
+        "reason-of-a-byte-order-mark",
+        releases_record_submission,
+        promotion(forced_reason="\ufeff"),
+        None,
+    ),
+    (
+        "reason-of-unicode-spaces",
+        releases_record_submission,
+        promotion(forced_reason=" \u00a0\u3000 "),
+        "blank",
+    ),
+    # The rules of each change.
+    (
+        "promote-naming-a-withdrawn-build",
+        releases_record_submission,
+        promotion(withdrawn_build=EARLIER_BUILD),
+        "names no withdrawn_build",
+    ),
+    (
+        "publish-naming-a-withdrawn-build",
+        releases_record_submission,
+        promotion(change="publish", withdrawn_build=EARLIER_BUILD),
+        "names no withdrawn_build",
+    ),
+    (
+        "withdraw-without-a-withdrawn-build",
+        releases_record_submission,
+        withdrawal(withdrawn_build=None),
+        "names its withdrawn_build",
+    ),
+    (
+        "withdraw-naming-a-report",
+        releases_record_submission,
+        withdrawal(verification_report_sha256=REPORT_SHA256),
+        "names no verification_report_sha256 or forced_reason",
+    ),
+    (
+        "withdraw-naming-a-reason",
+        releases_record_submission,
+        withdrawal(forced_reason="Withdrawn after a bad promotion."),
+        "names no verification_report_sha256 or forced_reason",
+    ),
+    (
+        "withdraw-of-the-build-made-current",
+        releases_record_submission,
+        withdrawal(withdrawn_build=PROMOTED_BUILD),
+        "cannot be the build current after the change",
+    ),
+    # The fields' own rules.
+    (
+        "reason-of-501-characters",
+        releases_record_submission,
+        promotion(forced_reason="r" * 501),
+        "at most 500 characters",
+    ),
+    (
+        "empty-reason",
+        releases_record_submission,
+        promotion(forced_reason=""),
+        "blank",
+    ),
+    (
+        "blank-reason",
+        releases_record_submission,
+        promotion(forced_reason="   "),
+        "blank",
+    ),
+    *[
+        (
+            f"reason-with-{name}",
+            releases_record_submission,
+            promotion(forced_reason=reason),
+            "control characters",
+        )
+        for name, reason in [
+            ("nul", "a\x00b"),
+            ("line-feed", "two\nlines"),
+            ("trailing-line-feed", "one line\n"),
+            ("delete", "a\x7fb"),
+            ("next-line", "a\x85b"),
+            ("line-separator", "a\u2028b"),
+            ("paragraph-separator", "a\u2029b"),
+        ]
+    ],
+    (
+        "uppercase-report-digest",
+        releases_record_submission,
+        promotion(verification_report_sha256="A" * 64),
+        "should match pattern",
+    ),
+    (
+        "short-report-digest",
+        releases_record_submission,
+        promotion(verification_report_sha256="9" * 63),
+        "should match pattern",
+    ),
+    (
+        "previous-current-not-a-build-name",
+        releases_record_submission,
+        promotion(previous_current="../other"),
+        "should match pattern",
+    ),
+    (
+        "withdrawn-build-not-a-build-name",
+        releases_record_submission,
+        withdrawal(withdrawn_build="other/build"),
+        "should match pattern",
+    ),
+    (
+        "unknown-change",
+        releases_record_submission,
+        promotion(change="rollback"),
+        "Input should be",
+    ),
+    (
+        "field-left-out",
+        releases_record_submission,
+        {key: value for key, value in promotion().items() if key != "forced_reason"},
+        "Field required",
+    ),
+    (
+        "unknown-field",
+        releases_record_submission,
+        promotion(reason="An unknown field."),
+        "Extra inputs are not permitted",
+    ),
+    # Only a releases-record submission names a promotion.
+    (
+        "calibration-diagnostics",
+        calibration_submission,
+        promotion(),
+        "only releases-record submissions name provenance.promotion",
+    ),
+    (
+        "orrery-inputs",
+        orrery_submission,
+        promotion(),
+        "only releases-record submissions name provenance.promotion",
+    ),
+]
+
+
+@pytest.mark.parametrize(
+    ("make_request", "promotion_document", "refusal"),
+    [case[1:] for case in PROMOTION_CASES],
+    ids=[case[0] for case in PROMOTION_CASES],
+)
+def test_promotion_rules(
+    make_request: Any, promotion_document: dict[str, Any], refusal: str | None
+) -> None:
+    submission = make_request()
+    submission["provenance"]["promotion"] = promotion_document
+
+    messages = validation_messages(submission)
+
+    if refusal is None:
+        assert messages == []
+        request = SubmissionRequest.model_validate(submission)
+        assert request.provenance.model_dump(mode="json")["promotion"] == (
+            promotion_document
+        )
+    else:
+        assert any(refusal in message for message in messages), messages

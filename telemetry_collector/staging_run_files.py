@@ -1,14 +1,17 @@
 """Copies of the staging run files the dashboard reads.
 
 The ``reconcile-calibration-trees`` command keeps a private copy of these files
-for each staging run it covers. The tree package's ``staging-run-files-command.ts``, run
-as its own Bun process with the Blob token, stores them at
-``staging-run-files/<country>/`` beside one index per country, which records
-each run's files, what they say and the state of its folder they came from.
+for each staging run it covers, and of the staged manifest and verification
+report of each staged bundle (``staged/<run ID>/``) in the staging repo. The
+tree package's ``staging-run-files-command.ts``, run as its own Bun process
+with the Blob token, stores them at ``staging-run-files/<country>/`` beside one
+index per country, which records each run's and each bundle's files, what they
+say and the state of its folder they came from: ``runs`` for run folders and
+``stagedBundles`` for bundles, which may share a run's ID.
 
-A run's folder is compared by a fingerprint of every file in it, by path and
-git blob ID, both taken from the file listing the command already reads, so an
-unchanged run costs no Hugging Face request.
+A folder is compared by a fingerprint of every file in it, by path and git blob
+ID, both taken from the file listing the command already reads, so an unchanged
+run or bundle costs no Hugging Face request.
 """
 
 from __future__ import annotations
@@ -46,23 +49,35 @@ COPIED_RUN_FILES: Final = (
     "artifacts/staged_dataset.json",
     "artifacts/reform_validation.json",
 )
-#: How many runs are stored between writes of the index, so that an execution
-#: that stops keeps what it copied.
+#: The files of a staged bundle's folder that are copied: the package's
+#: STAGED_BUNDLE_FILE_NAMES. The index records the bundle's verdict and expiry
+#: from them, and they are its only stored copies: a staged build's tree keeps
+#: no copy of its report.
+COPIED_STAGED_BUNDLE_FILES: Final = (
+    "staged_manifest.json",
+    "verification_report.json",
+)
+#: How many runs and bundles are stored between writes of the index, so that an
+#: execution that stops keeps what it copied. A bundle counts as one.
 RUN_FILE_BATCH_SIZE: Final = 10
-_RUN_FILE: Final = re.compile(r"runs/([A-Za-z0-9][A-Za-z0-9._-]*)/(.+)")
+_RUN_FILE: Final = re.compile(r"(runs|staged)/([A-Za-z0-9][A-Za-z0-9._-]*)/(.+)")
+_RUNS_PREFIX: Final = "runs"
+_STAGED_PREFIX: Final = "staged"
 
 
 @dataclass(frozen=True)
 class RunFolder:
-    """The files listed under one ``runs/<id>/`` folder, by their path inside it."""
+    """The files listed under one ``runs/<id>/`` or ``staged/<id>/`` folder,
+    by their path inside it, with the names that are copied from it."""
 
     run_id: str
     files: Mapping[str, DatasetFile]
+    copied_names: tuple[str, ...] = COPIED_RUN_FILES
 
     @property
     def copied_files(self) -> dict[str, DatasetFile]:
         return {
-            name: self.files[name] for name in COPIED_RUN_FILES if name in self.files
+            name: self.files[name] for name in self.copied_names if name in self.files
         }
 
     @property
@@ -75,18 +90,31 @@ class RunFolder:
         return digest.hexdigest()
 
 
-def run_folders(listed: Iterable[DatasetFile]) -> dict[str, RunFolder]:
-    """Each run folder in a staging repo's file listing, by run ID."""
-
+def _folders(
+    listed: Iterable[DatasetFile], prefix: str, copied_names: tuple[str, ...]
+) -> dict[str, RunFolder]:
     files: defaultdict[str, dict[str, DatasetFile]] = defaultdict(dict)
     for dataset_file in listed:
         match = _RUN_FILE.fullmatch(dataset_file.path)
-        if match:
-            files[match[1]][match[2]] = dataset_file
+        if match and match[1] == prefix:
+            files[match[2]][match[3]] = dataset_file
     return {
-        run_id: RunFolder(run_id, folder_files)
+        run_id: RunFolder(run_id, folder_files, copied_names)
         for run_id, folder_files in files.items()
     }
+
+
+def run_folders(listed: Iterable[DatasetFile]) -> dict[str, RunFolder]:
+    """Each run folder (``runs/<id>/``) in a staging repo's file listing, by run ID."""
+
+    return _folders(listed, _RUNS_PREFIX, COPIED_RUN_FILES)
+
+
+def staged_bundle_folders(listed: Iterable[DatasetFile]) -> dict[str, RunFolder]:
+    """Each staged bundle's folder (``staged/<id>/``) in a staging repo's file
+    listing, by run ID."""
+
+    return _folders(listed, _STAGED_PREFIX, COPIED_STAGED_BUNDLE_FILES)
 
 
 #: The command's exit when the store holds no index for the tree asked about.
@@ -124,15 +152,31 @@ def _answer(commands: TreeCommands, arguments: list[str], timeout: float) -> Any
     return answer
 
 
-def read_copied_runs(commands: TreeCommands, country: str) -> dict[str, dict[str, Any]]:
-    """The records of the country's copied runs, by run ID."""
+@dataclass(frozen=True)
+class CopiedFiles:
+    """The records of a country's index, read once: its runs and its staged
+    bundles, each by run ID."""
 
-    runs = _answer(commands, ["read", country], MANIFEST_READ_TIMEOUT_SECONDS).get(
-        "runs"
-    )
+    runs: dict[str, dict[str, Any]]
+    staged_bundles: dict[str, dict[str, Any]]
+
+
+def read_copied_files(commands: TreeCommands, country: str) -> CopiedFiles:
+    """The records of the country's copied runs and staged bundles.
+
+    An index written before staged bundles were copied has none.
+    """
+
+    answer = _answer(commands, ["read", country], MANIFEST_READ_TIMEOUT_SECONDS)
+    runs = answer.get("runs")
     if not isinstance(runs, dict):
         raise CalibrationTreeCommandError("The staging run files index has no runs.")
-    return runs
+    staged_bundles = answer.get("stagedBundles", {})
+    if not isinstance(staged_bundles, dict):
+        raise CalibrationTreeCommandError(
+            "The staging run files index's stagedBundles is not an object."
+        )
+    return CopiedFiles(runs=runs, staged_bundles=staged_bundles)
 
 
 def read_tree_sources(
@@ -151,21 +195,40 @@ def read_tree_sources(
     return answer
 
 
+@dataclass(frozen=True)
+class PublishedFiles:
+    """What a publication stored: each run's and each staged bundle's file
+    counts, ``{"uploaded": n, "kept": n}``, by run ID."""
+
+    runs: dict[str, dict[str, int]]
+    staged_bundles: dict[str, dict[str, int]]
+
+
 def publish(
     commands: TreeCommands, request: Mapping[str, Any], directory: Path
-) -> dict[str, dict[str, int]]:
-    """Store ``request``'s files and update the index: each run's file counts.
+) -> PublishedFiles:
+    """Store ``request``'s files and update the index.
 
-    The request is written under ``directory``, which holds its downloaded files.
+    The request is written under ``directory``, which holds its downloaded
+    files. Besides ``runs``, ``treeChecks`` and ``removedRunIds``, it holds
+    ``stagedBundles`` (each with its ``hfCommitSha`` and ``stagedAt``),
+    ``stagedBundleTreeChecks`` and ``removedStagedBundleIds``, the same for
+    staged bundles, whose records are apart from the runs'.
     """
 
     request_path = directory / "publication.json"
     request_path.write_text(json.dumps(request), encoding="utf-8")
-    runs = _answer(
+    answer = _answer(
         commands, ["publish", str(request_path)], PUBLICATION_TIMEOUT_SECONDS
-    ).get("runs")
+    )
+    runs = answer.get("runs")
     if not isinstance(runs, dict):
         raise CalibrationTreeCommandError(
             "The staging run files publish reported no runs."
         )
-    return runs
+    staged_bundles = answer.get("stagedBundles", {})
+    if not isinstance(staged_bundles, dict):
+        raise CalibrationTreeCommandError(
+            "The staging run files publish reported no staged bundles."
+        )
+    return PublishedFiles(runs=runs, staged_bundles=staged_bundles)

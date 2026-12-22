@@ -70,7 +70,8 @@ export interface RecordedBuild {
 
 export class ReleasesRecordError extends Error {}
 
-function isSafeIdentifier(value: unknown): value is string {
+/** A release, build or folder name: the emitter interface's safe identifier. */
+export function isSafeIdentifier(value: unknown): value is string {
   return typeof value === "string" && SAFE_IDENTIFIER_RE.test(value);
 }
 

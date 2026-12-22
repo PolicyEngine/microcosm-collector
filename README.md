@@ -1369,9 +1369,11 @@ time, and later code that rebuilds documents calls the same function.
 **What it lists.** One entry per build, from two places, joined by run ID:
 
 - **Staged folders:** every `staged/<run_id>/` folder in each country's
-  release dataset (`RELEASE_REPOS`), read with the collector's Hugging Face
-  read token. Each dataset is read at the commit its `main` points at when the
-  inventory starts, and the inventory records that revision.
+  release dataset (`RELEASE_REPOS`) and staging repo (`STAGING_REPOS`), read
+  with the collector's Hugging Face read token. Each dataset is read at the
+  commit its `main` points at when the inventory starts, and the inventory
+  records that revision. The release datasets are read first, so a run ID
+  staged in both is listed once, from its release dataset.
 - **Recorded runs:** every run in `telemetry_runs`. A run with no staged
   folder is listed with nothing to rebuild from Hugging Face. Microcosm
   registers UK runs as `GB`; the inventory calls the country `uk`, as
@@ -1726,9 +1728,9 @@ another time or label.
 
 The worker also writes a gzip copy of each original file its request names:
 the diagnostics, `build_manifest.json`, `release_manifest.json`,
-`demographics.json`, `parent_build_manifest.json` and
-`reform_validation.json`. The tree is built from the first four only; the last
-two are copied unread and do not change its build ID. The publication command
+`demographics.json`, `parent_build_manifest.json`, `reform_validation.json`
+and `verification_report.json`. The tree is built from the first four only;
+the last three are copied unread and do not change its build ID. The publication command
 uploads the copies first, to private blobs at
 `calibration-tree-sources/<country>/<build ID>/<file name>.gz`, then the parts
 with the index last, then the manifest entry, so a build it records has a
@@ -1755,6 +1757,20 @@ a message naming that variable without it. A tree's files and provenance come
 from the submission; only the latest build is decided from Hugging Face. The
 submission's `parent_build_manifest` and `reform_validation` files, when it has
 them, are stored with the build's other original files.
+
+A `verification_report` file, Microcosm's verification report of the build, is
+stored there too, as `verification_report.json`, but only for a release build
+it names: the handler reads it first
+(`calibration_trees.verification_report_left_out`) and copies it only when it
+is a JSON object whose `kind` is `microcosm_verification_report`,
+`schema_version` 1, `country` the submission's country (in either case), and
+`release` and `build` the two parts of the folder's `<release>/<build>`.
+Otherwise the tree is built and published without it, and the result's
+`verification_report_left_out` says why, naming only the build's own values,
+never the report's text. A staged build's report is never copied: its
+submission builds its tree without it, and the staging index keeps it beside
+the staged manifest instead. The release catch-up and the backfill apply the
+same check when they copy a report from a release folder.
 
 - **Which tree.** A build folder, `releases/<release>/<build>`, gives a release
   tree whose release ID is `<release>/<build>`; its `release` and `build_id`
@@ -1812,7 +1828,8 @@ them, are stored with the build's other original files.
   whether it became the latest. `source_file_conflicts`, present only when
   there are some, names the copies left as stored because they hold other
   bytes; a result with `already_stored` names them too, and a rejection's
-  message does.
+  message does. `verification_report_left_out`, present only when the
+  build's verification report was not copied, says why.
   The worker refusing the files (`calibration_tree_unbuildable`), or the
   build being refused when the store holds no tree for it (below;
   `calibration_tree_refused`: another build already recorded for the same
@@ -1875,7 +1892,10 @@ for every country the collector lists:
    list stays in intake storage with the reason. A submitted `releases.json`
    the record's rules refuse rejects it (`releases_record_refused`), and so
    does one that doesn't name the build as its release's current build
-   (`provenance_mismatch`). The release need not be the default one.
+   (`provenance_mismatch`). The release need not be the default one. A
+   withdrawal's `provenance.promotion` (below) must name a build the
+   submitted record lists as withdrawn in that release
+   (`provenance_mismatch`).
 2. **Under the manifest lock,** it reads `releases.json` at the repo's head
    commit, not the submitted copy, so a later change is never undone by an
    earlier change's submission. It then runs the package's latest command,
@@ -1902,6 +1922,33 @@ for every country the collector lists:
    `hf_commit`, `has_record`, and `reason` for a refused record). A failure
    fails the attempt, so it runs again. When steps 2 and 4 both fail, the
    attempt reports step 2's failure.
+
+**Promotion records.** A `releases-record` submission may name
+`provenance.promotion`, how its change came about (docs/artifact-submissions.md):
+a `promote`, `publish` or `withdraw`, the build current before, the withdrawn
+build, the build's verification report digest and the reason a promotion was
+forced. It is optional until a later task makes it required. After step 1, the
+handler stores it in the calibration tree store, beside the stored
+`releases.json` copy, as one private object for each release build:
+`calibration-tree-sources/<country>/promotions/<release>/<build>.json`. A
+withdrawal's record goes under the withdrawn build, any other change's under
+the build made current. The object holds `schemaVersion` 1, `country`,
+`release`, `build`, the submission's `submissionId` and `acceptedAt`, the
+release repo (`hfRepo`), the commit that wrote the submitted `releases.json`
+(`hfCommitSha`) and the promotion's five fields. The package's
+`src/calibration-tree-promotion-records.ts` writes it, with only `PATH`, `LANG`
+and the Blob token, and keeps the record of the submission accepted last: it
+reads the stored record past the cache, keeps it when it was accepted later, or
+at the same time by a submission whose ID sorts after or equals this one, and
+otherwise replaces only the version it read, so reprocessing an older
+submission never replaces a newer change's record. `acceptedAt` is in whole
+seconds, so of two submissions accepted in the same second, the one whose
+submission ID sorts last stays. After another writer's
+change it starts again from the read, for at most three writes. The result's
+`promotion_record` gives the `outcome` (`stored`, `replaced` or `kept`) and the
+`path`. A failure fails the attempt before the latest moves, so it runs again.
+`@policyengine/calibration-tree` reads a record with
+`readStoredPromotionRecord`.
 
 Step 2 is `calibration_trees.follow_releases_record(country, ...)`, which
 builds nothing and takes the lock itself, so another collector job can call
@@ -2041,11 +2088,14 @@ follows no redirect.
   `calibration_diagnostics.json`, and `build_manifest.json`,
   `release_manifest.json` and `demographics.json` when the folder lists them
   (null otherwise, as the GitHub Actions publisher's optional reads are).
-  `parent_build_manifest.json` and `reform_validation.json` are read when a
-  release folder or a schema-1 run's folder lists them, or from the paths a
-  structured run declares for them (below), and only stored as copies. That
-  includes a run whose tree comes from its staged bundle. One over 64 MiB is
-  left out, and the tree is still built.
+  `parent_build_manifest.json`, `reform_validation.json` and
+  `verification_report.json` are read when a release folder or a schema-1
+  run's folder lists them, or from the paths a structured run declares for
+  them (below), and only stored as copies. That includes a run whose tree
+  comes from its staged bundle. One over its role's limit (4 MiB for the
+  report, 64 MiB for the others) is left out, and the tree is still built. A
+  report is copied only for a release build it names ("Building trees from
+  submissions").
 - A staging build, by the rules of the tree package's staging readers that
   locate its files, and only those:
   - in the staging repo, `runs/<id>/run_manifest.json` and `progress.json`,
@@ -2067,14 +2117,18 @@ follows no redirect.
     copied files it declares;
   - a run manifest that declares a `staged_dataset` receipt instead leads,
     after the receipt's SHA-256 is checked, to the staged bundle the receipt
-    names in the country's release repo at its revision, with the
-    diagnostics' recorded SHA-256 checked;
-  - an entry whose repo is the release repo is a staged bundle,
+    names in the repo it names at its revision, with the diagnostics'
+    recorded SHA-256 checked. That repo must be the country's release repo or
+    its staging repo; a receipt naming any other repo makes the run
+    `unbuildable`;
+  - an entry whose repo is the release repo, or a staging repo entry whose
+    commit has no `runs/<id>/` folder, is a staged bundle in the entry's repo,
     `staged/<id>/calibration_diagnostics.json` or its single
-    `<dataset>.diagnostics.json`.
-  A staging build's tree is built from its diagnostics (and, from the
-  staging repo, its build and release manifests) only, as the tree worker
-  builds a staged bundle's.
+    `<dataset>.diagnostics.json`. A staging repo entry with both folders is
+    read from its run folder.
+  A staging build's tree is built from its diagnostics (and, for a run
+  folder, its build and release manifests) only, as the tree worker builds a
+  staged bundle's.
 
 Each tree records the entry's release ID or run, label, repo, commit and
 `createdAt`, so a release build gets production's build ID and index. Two
@@ -2083,13 +2137,13 @@ limits follow:
   of its source files, where the GitHub Actions publisher hashes 7. So links
   or stored comparisons that carry an old staging build ID don't carry over.
 - A staging build whose diagnostics are in a staged bundle reached through
-  its run's `staged_dataset` receipt has them read from the country's release
-  repo at the receipt's revision, but its tree names the staging repo and
-  commit (production's entry's) for them, because the worker's request gives
-  each file only a path. Production's tree for the same run names their own
-  repo and commit, the release repo and the receipt's revision. So that
-  backfilled tree's provenance names a path that isn't in the repo and commit
-  it names.
+  its run's `staged_dataset` receipt has them read from the repo the receipt
+  names (the country's release repo or its staging repo) at the receipt's
+  revision, but its tree names the staging repo and commit (production's
+  entry's) for them, because the worker's request gives each file only a
+  path. Production's tree for the same run names their own repo and commit,
+  the receipt's repo and revision. So that backfilled tree's provenance names
+  a repo and commit that its diagnostics were not read from.
 
 **The latest build.** Only the entry production's
 `latestReleaseBuildArtifactId` names asks to become its country's latest, and
@@ -2145,8 +2199,9 @@ execution; the remaining ones are `deferred`.
 **Outcomes.** The command prints one JSON document for each entry, with its
 country, kind, release ID or run, repo, commit, `created_at`, `make_latest`,
 outcome and reason, production's build ID, the build ID built or stored,
-`matches_production`, the parts uploaded and kept, `made_latest` and
-`incomplete`:
+`matches_production`, the parts uploaded and kept,
+`verification_report_left_out` (why the build's verification report was not
+copied, or `null`), `made_latest` and `incomplete`:
 
 | Outcome | Means | Final |
 |---|---|---|
@@ -2167,7 +2222,8 @@ A country whose manifest can't be used is one `error` document with no kind.
 **Original files of stored builds.** Builds stored before the collector kept
 copies of original files have none, and a build first built from a submission
 has no copy of a file the submission did not carry, such as
-`parent_build_manifest.json` or `reform_validation.json`. Step 4 adds them:
+`parent_build_manifest.json`, `reform_validation.json` or
+`verification_report.json`. Step 4 adds them:
 
 - **Which builds.** Every build in the store's own manifest, for the selected
   countries and kinds; production's manifest is not read here.
@@ -2181,10 +2237,13 @@ has no copy of a file the submission did not carry, such as
   diagnostics, `build_manifest.json`, `release_manifest.json` and
   `demographics.json`) is stored only when the stored tree's index records
   that file with the same SHA-256, so a copy is always a file the tree was
-  built from. `parent_build_manifest.json` and `reform_validation.json` have
-  no record, so they are stored as the build's folder holds them at its
-  commit; one over 64 MiB is left out, as above, and one a structured run
-  declares with another SHA-256 is `differs`, in a dry run as in a real one. The index records a tree
+  built from. `parent_build_manifest.json`, `reform_validation.json` and
+  `verification_report.json` have no record, so they are stored as the build's
+  folder holds them at its commit; one over its role's limit is left out, as
+  above, one a structured run declares with another SHA-256 is `differs`, in a
+  dry run as in a real one, and a report that does not name its release build,
+  or any staged build's, is `left_out`, with the reason in the build's
+  `reason`. The index records a tree
   file's SHA-256 over its decoded UTF-8 text (a leading byte-order mark
   dropped), so a file matches when its bytes or that text have the recorded
   digest, and the copy is of its bytes. Each file is streamed to disk and
@@ -2212,13 +2271,14 @@ under, with what became of its copy:
 | `differs` | the tree's index records another SHA-256 for this file, or a structured run declares this copied file with another SHA-256; no copy is stored |
 | `not_in_tree` | the tree was not built from this file; no copy is stored |
 | `too_large` | the file is over 256 MiB; it is not downloaded |
+| `left_out` | a verification report that does not name its release build, or a staged build's; no copy is stored |
 
 | Outcome | Means | Final |
 |---|---|---|
 | `complete` | every file the build was built from or copies has a copy, stored before or by another writer meanwhile | yes |
 | `would_copy` | a dry run would store copies | |
 | `copied` | copies were stored | yes |
-| `not_copied` | its missing copies can't be stored: they differ or are too large, or the store holds no tree for the build | yes |
+| `not_copied` | its missing copies can't be stored: they differ, are too large or are left out (a verification report that does not name its release build, or a staged build's), or the store holds no tree for the build | yes |
 | `invalid` | the stored entry failed the checks | yes |
 | `not_found` | its files are not at its commit, or Hugging Face no longer holds the commit | yes |
 | `error` | a Hugging Face failure, a download that differs from its listing, or a Bun exit 1 or 3; the next build still runs | no |
@@ -2439,8 +2499,10 @@ Python. Without `--kind` it covers both kinds, or only releases for BE.
   withdrawn ones included, read by `telemetry_collector/releases_record.py`,
   the collector's one parser of the record, which the latest rule's
   `calibration_trees.releases_record_currents` reads it with too.
-  A build the store holds under its release ID is `already_stored`, with no
-  further read. Any other build's commit is the newest last commit among its
+  A build the store holds under its release ID is `already_stored` and is not
+  built again; after the builds, its folder is listed once for a missing
+  verification report copy (below). Any other build's commit is the newest
+  last commit among its
   folder's files; its folder must hold `calibration_diagnostics.json`, and
   its `release_manifest.json` must name the same release and build. Its tree
   records the record's `published_at` as `toISOString` writes it. The current
@@ -2484,6 +2546,25 @@ Python. Without `--kind` it covers both kinds, or only releases for BE.
   the old parts stay stored. If the files return to a state that already has a
   stored tree, that tree comes back as it was. A file only the stored tree has
   does not count.
+- **Staged bundles.** The staging repo's `staged/<id>/` folders are staged
+  bundles, and every one is covered: `JOB_COVERS_RUNS_FROM` applies to run
+  folders only. Each bundle's `staged_manifest.json` and
+  `verification_report.json` are copied with the runs' files, in the same
+  batches of ten (a bundle counts as one), to
+  `staging-run-files/<country>/staged/<run ID>/<SHA-256>.gz`. The index keeps
+  each bundle's record in `stagedBundles`, apart from a run of the same ID:
+  the folder's last commit and its date (`stagedAt`, from one `last_commits`
+  request for `staged/`, made only when there are bundles), and a summary of
+  the two files. The summary gives the report's `verdict`,
+  `releaseCandidate`, `release`, `build`, each group's `mode` and `blocking`
+  checks, and the staged manifest's `expiresAt`, with a `problem` that says
+  why a file can't be read as the summary needs. A bundle staged before
+  verification reports existed has no report, and its report fields are null
+  without a problem. A bundle whose ID has no `runs/<id>/` folder has a tree
+  of its own, labelled with its ID and built from its diagnostics alone; one
+  that has a run folder shares the run's tree, and its files are only copied.
+  A bundle Hugging Face gives no last commit for is an incomplete `error`, and
+  a bundle whose folder has gone is marked removed.
 - A build whose folder (`releases/<release>/<build>` or `staged/<run>`) a
   `queued` or `processing` `calibration-diagnostics` submission holds is
   `submission_in_progress`: the submission builds it. A submission that
@@ -2522,14 +2603,28 @@ Python. Without `--kind` it covers both kinds, or only releases for BE.
   when its release builds end. A failure leaves the run incomplete, so Cloud
   Run tries again, except for a country the collector doesn't list, which no
   attempt gets past.
+- **Reports of builds already stored.** Before the latest step, inside the
+  release lock and in a dry run too, a release run that found builds
+  `already_stored` stores the verification report copies those builds lack,
+  with the backfill's step 4 limited to those builds and to
+  `verification_report.json` ("Backfilling calibration trees from Hugging
+  Face"): a build's own submission may have carried no report. A build whose
+  copy is stored is `complete` after one listing of its folder, and nothing is
+  downloaded. The other copied-only files stay with the backfill. A run with
+  no `already_stored` release build has no such step.
 
 For a run that covers releases it first prints the copy step's document,
 `{"releases_record": {"country", "outcome", ..., "incomplete"}}`. It then
 prints one JSON document for each build, then, for a run that covers
-releases, the latest step's, `{"latest": {"country", "outcome", ...,
+releases, one `{"source_files": {...}}` document for each build already stored
+whose report copy it looked for (as the backfill's step 4 prints it), then the
+latest step's, `{"latest": {"country", "outcome", ...,
 "incomplete"}}`, then `{"summary": {"country", "kinds", "request_id",
 "dry_run", "outcomes", "incomplete", "incomplete_sources", "latest",
-"releases_record"}}`. The summary's `outcomes` counts every outcome in the
+"releases_record", "source_files"}}`. The summary's `source_files` counts the
+report copies' outcomes and file statuses, as the backfill's does, or is
+`null` for a run without releases; an incomplete one makes the run
+incomplete. The summary's `outcomes` counts every outcome in the
 table below: each build's, and each outcome for a whole kind
 (`no_releases_record`, `releases_record_refused`, `lock_wait_expired`, or an
 `error` when a repo or the store's manifest could not be read).
@@ -2541,8 +2636,13 @@ in `outcomes`, and a step that failed and may be tried again makes
 run's document also has `run_files`, what became of its copies (`copied`,
 `unchanged`, `would_copy`, `deferred` or `error`, the last two leaving the run
 incomplete), `copied_run_files` and `run_files_reason`, and the summary's
-`run_files` counts those results. `replaced_build_artifact_id` names the stored
-tree a new one replaced.
+`run_files` counts those results. The document of a staged bundle, or of a run
+with a staged bundle of the same ID, has the same for the bundle's two files in
+`staged_bundle_files`, `copied_staged_bundle_files` and
+`staged_bundle_files_reason`, counted in the summary's `staged_bundle_files`.
+`replaced_build_artifact_id` names the stored tree a new one replaced, and
+`verification_report_left_out` why a build's verification report was not
+copied, or is `null`.
 
 Each build's outcome:
 

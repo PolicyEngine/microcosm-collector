@@ -60,12 +60,14 @@ from tests.test_calibration_tree_backfill import (
     StandInBun,
     build_id,
     hugging_face_with,
+    release_entry,
     schema_1_run,
     sha256,
     store_manifest,
     structured_run,
     us_version_2_run,
 )
+from tests.test_calibration_tree_source_copies import SourceCopyBun
 from tests.test_submissions import calibration_submission
 
 RECONCILIATION_MODULE = "telemetry_collector.calibration_tree_reconciliation"
@@ -488,16 +490,19 @@ def test_nothing_this_command_publishes_moves_the_latest() -> None:
     ] == [False, False]
 
 
-def test_a_build_the_store_holds_is_already_stored_with_no_further_read() -> None:
+def test_a_build_the_store_holds_is_already_stored_and_none_of_its_files_is_read() -> (
+    None
+):
     reconciliation = us_release_reconciliation()
+    # The stand-in for the source-copy command, so the catch-up's copy step runs.
+    reconciliation.bun = SourceCopyBun()
     stored = {
+        **release_entry(
+            OLDER_ID,
+            commit=head_commit(reconciliation.hugging_face, US_RELEASES),
+            repo=US_RELEASES,
+        ),
         "buildArtifactId": "a" * 64,
-        "kind": "release",
-        "releaseId": OLDER_ID,
-        "stagingRunId": None,
-        "hfRepo": US_RELEASES,
-        "hfCommitSha": "9" * 40,
-        "createdAt": "2026-10-19T08:33:23.000Z",
     }
     reconciliation.bun.store = store_manifest("us", [stored])
 
@@ -508,12 +513,206 @@ def test_a_build_the_store_holds_is_already_stored_with_no_further_read() -> Non
         (OLDER_ID, "already_stored"),
     ]
     assert outcome_of(outcomes, OLDER_ID).build_artifact_id == "a" * 64
+    # Its folder is listed for a missing report copy, and holds none; no file of
+    # it is read.
+    assert [
+        (outcome.build_artifact_id, outcome.outcome)
+        for outcome in source_file_outcomes(reconciliation)
+    ] == [("a" * 64, "complete")]
     assert not any(
-        OLDER_BUILD in path for path in requested_paths(reconciliation.hugging_face)
+        OLDER_BUILD in path for path in reconciliation.hugging_face.downloaded_paths()
     )
     assert [call["source"] for call in reconciliation.bun.steps("build")] == [
         CURRENT_ID
     ]
+
+
+# Verification reports ----------------------------------------------------------
+
+
+def us_report(build: str, **changes: Any) -> bytes:
+    """A verification report of ``build`` in ``US_RELEASE``."""
+
+    return json.dumps(
+        {
+            "schema_version": 1,
+            "kind": "microcosm_verification_report",
+            "country": "us",
+            "release": US_RELEASE,
+            "build": build,
+            **changes,
+        }
+    ).encode()
+
+
+def reported_build_folder(build: str, report: bytes) -> dict[str, bytes]:
+    return build_folder(US_RELEASE, build) | {
+        f"releases/{US_RELEASE}/{build}/verification_report.json": report
+    }
+
+
+def source_file_outcomes(reconciliation: Reconciliation) -> list[Any]:
+    """The source-copy step's outcomes in what the last run yielded."""
+
+    return [
+        item
+        for item in reconciliation.produced
+        if type(item).__name__ == "SourceFilesOutcome"
+    ]
+
+
+@pytest.mark.parametrize(
+    ("report", "left_out"),
+    [(us_report(CURRENT_BUILD), False), (us_report(OLDER_BUILD), True)],
+    ids=["its-own", "another-build-s"],
+)
+def test_a_release_folder_report_is_stored_with_its_tree(
+    report: bytes, left_out: bool
+) -> None:
+    reconciliation = us_release_reconciliation(
+        releases_json({CURRENT_BUILD: ("2026-11-01T12:00:00Z", False)}),
+        reported_build_folder(CURRENT_BUILD, report),
+    )
+
+    outcomes = reconciliation.run()
+
+    assert outcomes_by_source(outcomes) == [(CURRENT_ID, "built")]
+    built = reconciliation.bun.build_of(CURRENT_ID)
+    reason = outcome_of(outcomes, CURRENT_ID).to_json()["verification_report_left_out"]
+    if left_out:
+        assert "verificationReport" not in built["request"]["artifacts"]
+        assert isinstance(reason, str) and reason
+    else:
+        assert built["inputs"].get("verificationReport") == report
+        assert reason is None
+    # No build was already stored, so the copy step looks for nothing.
+    assert source_file_outcomes(reconciliation) == []
+
+
+def already_stored_older_build(
+    *, report: bytes | None = None
+) -> tuple[Reconciliation, dict[str, Any]]:
+    """A US release run whose store holds the older build's tree, built before
+    its folder held ``report``; its folder also holds a reform validation."""
+
+    reconciliation = Reconciliation(bun=SourceCopyBun())
+    folder = f"releases/{OLDER_ID}"
+    files = {
+        **reported_build_folder(OLDER_BUILD, report or us_report(OLDER_BUILD)),
+        f"{folder}/reform_validation.json": REFORM_VALIDATION,
+        **build_folder(US_RELEASE, CURRENT_BUILD),
+        "releases.json": releases_json(TWO_BUILDS),
+    }
+    at_head(reconciliation.hugging_face, US_RELEASES, files)
+    stored = release_entry(
+        OLDER_ID,
+        commit=head_commit(reconciliation.hugging_face, US_RELEASES),
+        repo=US_RELEASES,
+    )
+    reconciliation.bun.store = store_manifest("us", [stored])
+    return reconciliation, stored
+
+
+def test_an_already_stored_release_build_gets_its_missing_report_copy() -> None:
+    reconciliation, stored = already_stored_older_build()
+
+    outcomes = reconciliation.run()
+
+    assert outcomes_by_source(outcomes) == [
+        (CURRENT_ID, "built"),
+        (OLDER_ID, "already_stored"),
+    ]
+    [copied] = source_file_outcomes(reconciliation)
+    assert (copied.kind, copied.source_id) == ("release", OLDER_ID)
+    assert copied.build_artifact_id == stored["buildArtifactId"]
+    assert copied.outcome == "copied"
+    # Only the report: the build's other missing copies stay with the backfill.
+    assert copied.files == {"verification_report.json": "copied"}
+    [store] = reconciliation.bun.steps("copies store")
+    assert store["contents"] == {"verificationReport": us_report(OLDER_BUILD)}
+    events = reconciliation.bun.events
+    assert (
+        events.index("release lock taken")
+        < events.index("copies store")
+        < events.index(f"latest {CURRENT_ID}")
+        < events.index("release lock released")
+    )
+    summary = reconciliation_attribute("summarize")(
+        reconciliation.produced,
+        country="us",
+        kinds=["release"],
+        request_id=None,
+        dry_run=False,
+    )
+    assert summary["source_files"] == {
+        "outcomes": {"copied": 1},
+        "files": {"copied": 1},
+        "incomplete": False,
+        "incomplete_builds": [],
+    }
+    assert summary["incomplete"] is False
+
+
+def test_an_already_stored_release_build_with_every_copy_downloads_nothing() -> None:
+    reconciliation, stored = already_stored_older_build()
+    reconciliation.bun.copies[("us", stored["buildArtifactId"])] = {
+        "verification_report.json": us_report(OLDER_BUILD)
+    }
+
+    reconciliation.run()
+
+    [complete] = source_file_outcomes(reconciliation)
+    assert complete.outcome == "complete"
+    assert complete.files == {"verification_report.json": "stored"}
+    assert not any(
+        OLDER_BUILD in path for path in reconciliation.hugging_face.downloaded_paths()
+    )
+    assert len(reconciliation.bun.steps("copies list")) == 1
+    assert reconciliation.bun.steps("copies sources") == []
+    assert reconciliation.bun.steps("copies store") == []
+
+
+def test_an_already_stored_build_s_report_naming_another_build_is_not_copied() -> None:
+    reconciliation, _ = already_stored_older_build(report=us_report(CURRENT_BUILD))
+
+    reconciliation.run()
+
+    [outcome] = source_file_outcomes(reconciliation)
+    assert outcome.outcome == "not_copied"
+    assert outcome.files == {"verification_report.json": "left_out"}
+    assert reconciliation.bun.steps("copies store") == []
+
+
+def test_a_dry_run_says_which_report_copies_a_real_run_would_store() -> None:
+    reconciliation, _ = already_stored_older_build()
+
+    reconciliation.run(dry_run=True)
+
+    [outcome] = source_file_outcomes(reconciliation)
+    assert outcome.outcome == "would_copy"
+    assert outcome.files == {"verification_report.json": "would_copy"}
+    assert reconciliation.bun.steps("copies store") == []
+
+
+def test_a_report_copy_step_that_fails_leaves_the_run_incomplete() -> None:
+    reconciliation, _ = already_stored_older_build()
+    reconciliation.bun.copy_exits["list"] = 3
+
+    reconciliation.run()
+
+    [failed] = source_file_outcomes(reconciliation)
+    assert failed.outcome == "error"
+    assert failed.incomplete is True
+    summary = reconciliation_attribute("summarize")(
+        reconciliation.produced,
+        country="us",
+        kinds=["release"],
+        request_id=None,
+        dry_run=False,
+    )
+    assert summary["incomplete"] is True
+    # The latest still follows releases.json.
+    assert f"latest {CURRENT_ID}" in reconciliation.bun.events
 
 
 def test_a_build_s_commit_is_the_newest_last_commit_of_its_folder_s_files() -> None:
@@ -730,6 +929,13 @@ def test_a_release_run_s_summary_reports_its_latest_step() -> None:
         "incomplete_sources": [],
         "latest": step.to_json()["latest"],
         "releases_record": None,
+        # No build was already stored, so no report copy was looked for.
+        "source_files": {
+            "outcomes": {},
+            "files": {},
+            "incomplete": False,
+            "incomplete_builds": [],
+        },
     }
 
 
@@ -1162,6 +1368,7 @@ def test_a_staging_run_has_no_latest_step() -> None:
         outcomes, country="us", kinds=["staging"], request_id=None, dry_run=False
     )
     assert summary["latest"] is None
+    assert summary["source_files"] is None
 
 
 # Staging runs ------------------------------------------------------------------
@@ -2241,6 +2448,312 @@ def test_the_summary_counts_what_became_of_the_run_files() -> None:
         outcomes, country="us", kinds=["staging"], request_id=None, dry_run=False
     )
     assert summary.get("run_files") == {"copied": 1}
+
+
+# Staged bundles in the staging repo ------------------------------------------------
+
+#: A bundle that 1.2 · 3's ``microcosm-stage-release-build`` stages from a
+#: finished build folder: its run ID is the build's name, with no run folder.
+BUNDLE_ID = "us-national-2026-12-20"
+#: The commit that last changed the bundle's folder, and when.
+BUNDLE_FOLDER_COMMIT = "7" * 40
+#: Before the job's start: no bundle is left to the backfill.
+BUNDLE_STAGED_AT = "2026-10-01T10:00:00.000Z"
+VERIFICATION_REPORT = json.dumps(
+    {
+        "kind": "microcosm_verification_report",
+        "schema_version": 1,
+        "verdict": "passed",
+        "release_candidate": True,
+        "release": US_RELEASE,
+        "build": BUNDLE_ID,
+        "groups": {
+            "build": {
+                "mode": "enforce",
+                "verdict": "passed",
+                "entries": [],
+                "blocking": [],
+            },
+            "promotion": {
+                "mode": "report",
+                "verdict": "passed",
+                "entries": [],
+                "blocking": [],
+            },
+        },
+    }
+).encode()
+
+
+def staged_bundle(
+    bundle_id: str, *, report: bytes | None = VERIFICATION_REPORT
+) -> dict[str, bytes]:
+    """A bundle folder as Microcosm's ``staged_manifest`` writes it, with its report."""
+
+    folder = f"staged/{bundle_id}"
+    files = {
+        f"{folder}/calibration_diagnostics.json": DIAGNOSTICS,
+        f"{folder}/microcosm_us_2025.h5": b"rows",
+    }
+    if report is not None:
+        files[f"{folder}/verification_report.json"] = report
+    manifest = {
+        "schema_name": "microcosm.staged-dataset.manifest",
+        "schema_version": 1,
+        "run_id": bundle_id,
+        "files": {
+            path.rpartition("/")[2]: {"sha256": sha256(content), "bytes": len(content)}
+            for path, content in files.items()
+        },
+        "telemetry": None,
+        "expires_at": "2027-01-20T00:00:00Z",
+    }
+    files[f"{folder}/staged_manifest.json"] = json.dumps(manifest).encode()
+    return files
+
+
+def us_bundle_reconciliation(files: Mapping[str, bytes]) -> Reconciliation:
+    reconciliation = us_staging_reconciliation(files)
+    dataset = reconciliation.hugging_face.datasets[US_STAGING]
+    dataset.last_commits[f"staged/{BUNDLE_ID}"] = (
+        BUNDLE_FOLDER_COMMIT,
+        BUNDLE_STAGED_AT,
+    )
+    return reconciliation
+
+
+def staged_listings(reconciliation: Reconciliation) -> list[httpx.Request]:
+    """The listings of the staging repo's ``staged`` folder with last commits."""
+
+    head = head_commit(reconciliation.hugging_face, US_STAGING)
+    return [
+        request
+        for request in reconciliation.hugging_face.requests
+        if request.url.path == f"/api/datasets/{US_STAGING}/tree/{head}/staged"
+        and request.url.params.get("expand") == "true"
+    ]
+
+
+def copied_staged_bundles(
+    reconciliation: Reconciliation,
+) -> list[dict[str, dict[str, bytes]]]:
+    """What each publication gave the command of staged bundles, by bundle and file."""
+
+    return [
+        call["staged_bundle_contents"]
+        for call in reconciliation.bun.steps("run files publish")
+        if call.get("staged_bundle_contents")
+    ]
+
+
+def test_a_staged_bundle_without_a_run_folder_gets_a_tree() -> None:
+    reconciliation = us_bundle_reconciliation(
+        {**staged_bundle(BUNDLE_ID), **structured_staging_run(RUN_ID)}
+    )
+
+    outcomes = reconciliation.run(kinds=["staging"])
+
+    assert sorted(outcomes_by_source(outcomes)) == sorted(
+        [(BUNDLE_ID, "built"), (RUN_ID, "built")]
+    )
+    request = reconciliation.bun.build_of(BUNDLE_ID)["request"]
+    assert request["kind"] == "staging"
+    assert request["runId"] == BUNDLE_ID
+    assert request["label"] == BUNDLE_ID
+    assert request["hfRepo"] == US_STAGING
+    assert request["hfCommitSha"] == head_commit(
+        reconciliation.hugging_face, US_STAGING
+    )
+    # The folder's last commit, even one before the job's start.
+    assert request["createdAt"] == BUNDLE_STAGED_AT
+    assert request["artifacts"]["calibrationDiagnostics"]["path"] == (
+        f"staged/{BUNDLE_ID}/calibration_diagnostics.json"
+    )
+    assert reconciliation.bun.publication_of(BUNDLE_ID)["publication"][
+        "makeLatest"
+    ] is (False)
+    assert len(staged_listings(reconciliation)) == 1
+
+
+def test_a_staging_repo_without_staged_bundles_reads_no_staged_listing() -> None:
+    reconciliation = us_bundle_reconciliation(structured_staging_run(RUN_ID))
+
+    reconciliation.run(kinds=["staging"])
+
+    assert staged_listings(reconciliation) == []
+
+
+def test_a_staged_bundle_and_a_run_folder_of_the_same_id_have_one_tree() -> None:
+    reconciliation = us_staging_reconciliation(
+        {**staged_bundle(RUN_ID), **structured_staging_run(RUN_ID)}
+    )
+
+    [outcome] = reconciliation.run(kinds=["staging"])
+
+    assert (outcome.source_id, outcome.outcome) == (RUN_ID, "built")
+    [build] = reconciliation.bun.steps("build")
+    assert build["request"]["artifacts"]["calibrationDiagnostics"]["path"] == (
+        f"runs/{RUN_ID}/artifacts/calibration_diagnostics.json"
+    )
+    # The bundle's verdict and expiry are recorded either way.
+    assert RUN_ID in reconciliation.bun.copied_staged_bundles
+    assert field_of(outcome, "staged_bundle_files") == "copied"
+
+
+def test_a_staged_bundle_listed_without_a_last_commit_is_an_incomplete_error() -> None:
+    reconciliation = us_staging_reconciliation(staged_bundle(BUNDLE_ID))
+    dataset = reconciliation.hugging_face.datasets[US_STAGING]
+    dataset.last_commits[f"staged/{BUNDLE_ID}"] = None
+
+    outcomes = reconciliation.run(kinds=["staging"])
+
+    outcome = outcome_of(outcomes, BUNDLE_ID)
+    assert (outcome.outcome, outcome.incomplete) == ("error", True)
+    assert f"no last commit for staged/{BUNDLE_ID}" in outcome.reason
+    assert copied_staged_bundles(reconciliation) == []
+    assert reconciliation.bun.steps("build") == []
+
+
+def test_a_staged_bundle_a_submission_is_still_processing_is_skipped() -> None:
+    reconciliation = us_bundle_reconciliation(staged_bundle(BUNDLE_ID))
+    reconciliation.submissions.folders.add(("us", f"staged/{BUNDLE_ID}"))
+
+    [outcome] = reconciliation.run(kinds=["staging"])
+
+    assert (outcome.source_id, outcome.outcome) == (BUNDLE_ID, "submission_in_progress")
+    assert reconciliation.bun.steps("build") == []
+
+
+def test_a_staged_bundle_s_settled_tree_is_not_looked_at_again() -> None:
+    reconciliation = us_bundle_reconciliation(staged_bundle(BUNDLE_ID))
+    reconciliation.run(kinds=["staging"])
+    remember_built_trees(reconciliation)
+    built = reconciliation.bun.copied_staged_bundles[BUNDLE_ID]["treeCheck"]
+    assert built["buildArtifactId"] == build_id("us", "staging", BUNDLE_ID)
+    reconciliation.bun.calls.clear()
+
+    [outcome] = reconciliation.run(kinds=["staging"])
+
+    assert (outcome.source_id, outcome.outcome) == (BUNDLE_ID, "already_stored")
+    assert field_of(outcome, "staged_bundle_files") == "unchanged"
+    assert reconciliation.bun.steps("build") == []
+    assert reconciliation.bun.steps("run files tree-sources") == []
+
+
+def test_a_staged_bundle_without_diagnostics_is_ineligible_and_still_copied() -> None:
+    files = {
+        path: content
+        for path, content in staged_bundle(BUNDLE_ID).items()
+        if not path.endswith("calibration_diagnostics.json")
+    }
+    reconciliation = us_bundle_reconciliation(files)
+
+    [outcome] = reconciliation.run(kinds=["staging"])
+
+    assert (outcome.source_id, outcome.outcome) == (BUNDLE_ID, "ineligible")
+    assert field_of(outcome, "staged_bundle_files") == "copied"
+    check = reconciliation.bun.copied_staged_bundles[BUNDLE_ID]["treeCheck"]
+    assert check["outcome"] == "ineligible"
+
+
+def test_staged_bundle_files_are_copied() -> None:
+    reconciliation = us_bundle_reconciliation(
+        {**staged_bundle(BUNDLE_ID), **structured_staging_run(RUN_ID)}
+    )
+
+    outcomes = reconciliation.run(kinds=["staging"])
+
+    bundle = outcome_of(outcomes, BUNDLE_ID)
+    assert field_of(bundle, "staged_bundle_files") == "copied"
+    assert field_of(bundle, "copied_staged_bundle_files") == 2
+    # In one batch with the runs' files.
+    [publish] = [
+        call
+        for call in reconciliation.bun.steps("run files publish")
+        if call["request"]["runs"]
+    ]
+    request = publish["request"]
+    assert [run["runId"] for run in request["runs"]] == [RUN_ID]
+    [bundle_request] = request["stagedBundles"]
+    assert bundle_request["runId"] == BUNDLE_ID
+    assert bundle_request["hfCommitSha"] == BUNDLE_FOLDER_COMMIT
+    assert bundle_request["stagedAt"] == BUNDLE_STAGED_AT
+    assert re.fullmatch(r"[0-9a-f]{64}", bundle_request["folderFingerprint"])
+    folder = f"staged/{BUNDLE_ID}"
+    assert publish["staged_bundle_contents"][BUNDLE_ID] == {
+        "staged_manifest.json": staged_bundle(BUNDLE_ID)[
+            f"{folder}/staged_manifest.json"
+        ],
+        "verification_report.json": VERIFICATION_REPORT,
+    }
+    assert not any(
+        path.endswith("microcosm_us_2025.h5")
+        for path in reconciliation.hugging_face.downloaded_paths()
+    )
+
+    outcomes = reconciliation.run(kinds=["staging"])
+
+    assert field_of(outcome_of(outcomes, BUNDLE_ID), "staged_bundle_files") == (
+        "unchanged"
+    )
+
+    dataset = reconciliation.hugging_face.datasets[US_STAGING]
+    for path in staged_bundle(BUNDLE_ID):
+        del dataset.files[path]
+    outcomes = reconciliation.run(kinds=["staging"])
+
+    assert BUNDLE_ID not in {outcome.source_id for outcome in outcomes}
+    assert reconciliation.bun.copied_staged_bundles[BUNDLE_ID].get("removedAt")
+    assert "removedAt" not in reconciliation.bun.copied_runs[RUN_ID]
+
+
+def test_a_staged_bundle_counts_as_one_toward_a_batch(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    if importlib.util.find_spec(RUN_FILES_MODULE) is None:
+        pytest.fail(f"{RUN_FILES_MODULE} does not exist yet.")
+    monkeypatch.setattr(
+        importlib.import_module(RUN_FILES_MODULE), "RUN_FILE_BATCH_SIZE", 1
+    )
+    reconciliation = us_bundle_reconciliation(
+        {**staged_bundle(BUNDLE_ID), **structured_staging_run(RUN_ID)}
+    )
+
+    reconciliation.run(kinds=["staging"])
+
+    publishes = [
+        call["request"]
+        for call in reconciliation.bun.steps("run files publish")
+        if call["request"]["runs"] or call["request"].get("stagedBundles")
+    ]
+    assert [
+        len(request["runs"]) + len(request.get("stagedBundles", []))
+        for request in publishes
+    ] == [1, 1]
+
+
+def test_a_dry_run_copies_no_staged_bundle() -> None:
+    reconciliation = us_bundle_reconciliation(staged_bundle(BUNDLE_ID))
+
+    [outcome] = reconciliation.run(kinds=["staging"], dry_run=True)
+
+    assert (outcome.source_id, outcome.outcome) == (BUNDLE_ID, "would_build")
+    assert field_of(outcome, "staged_bundle_files") == "would_copy"
+    assert reconciliation.bun.steps("run files publish") == []
+
+
+def test_the_copied_staged_bundle_files_are_the_package_s_names() -> None:
+    source = (
+        Path(__file__).resolve().parents[1]
+        / "packages/calibration-tree/src/staging-run-files.ts"
+    ).read_text(encoding="utf-8")
+    assert "export const STAGED_BUNDLE_FILE_NAMES = [" in source
+    listed = source.split("export const STAGED_BUNDLE_FILE_NAMES = [", 1)[1]
+    names = re.findall(r'"([^"]+)"', listed.split("] as const;", 1)[0])
+
+    module = importlib.import_module(RUN_FILES_MODULE)
+
+    assert names == list(getattr(module, "COPIED_STAGED_BUNDLE_FILES", ()))
 
 
 # Runs older than the job's start ----------------------------------------------------

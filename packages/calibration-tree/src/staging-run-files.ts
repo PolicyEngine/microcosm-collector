@@ -1,9 +1,11 @@
 // The stored copies of staging run files. The collector's webhook-queued job
 // and backfill copy the files the dashboard reads for the runs in a country's
-// Hugging Face staging repository to private blobs:
+// Hugging Face staging repo, and the staged manifest and verification
+// report of each staged bundle there, to private blobs:
 //
 //   staging-run-files/<country>/index.json
 //   staging-run-files/<country>/runs/<run ID>/<SHA-256 of the file>.gz
+//   staging-run-files/<country>/staged/<run ID>/<SHA-256 of the file>.gz
 //
 // The index is the one document that says which copies are current, so a
 // reader never sees part of an update. A file is stored under its own digest
@@ -150,12 +152,72 @@ export interface StagingRunRecord {
   removedAt?: string;
 }
 
+/**
+ * The files of a staged bundle's folder (staged/<run ID>/) that are copied.
+ * The bundle's data files are not: the dashboard reads only these two.
+ */
+export const STAGED_BUNDLE_FILE_NAMES = ["staged_manifest.json", "verification_report.json"] as const;
+
+export type StagedBundleFileName = (typeof STAGED_BUNDLE_FILE_NAMES)[number];
+
+export function isStagedBundleFileName(value: unknown): value is StagedBundleFileName {
+  return typeof value === "string" && (STAGED_BUNDLE_FILE_NAMES as readonly string[]).includes(value);
+}
+
+/** How a verification report's group of checks acts on its verdict. */
+export const VERIFICATION_GROUP_MODES = ["enforce", "report", "skip"] as const;
+
+export type VerificationGroupMode = (typeof VERIFICATION_GROUP_MODES)[number];
+
+/**
+ * What a staged bundle's two copied files say. The report fields are null
+ * when the bundle has no usable report that its staged manifest lists;
+ * bundles staged before verification reports existed have none.
+ */
+export interface StagedBundleSummary {
+  verdict: "passed" | "failed" | null;
+  releaseCandidate: boolean | null;
+  release: string | null;
+  build: string | null;
+  /** Each group's mode: a skipped group's verdict is failed even when it names no failed check. */
+  modes: { build: VerificationGroupMode; promotion: VerificationGroupMode } | null;
+  blocking: { build: string[]; promotion: string[] } | null;
+  /** When the staged bundle may be deleted, as its staged manifest records it. */
+  expiresAt: string | null;
+}
+
+export interface StagedBundleRecord {
+  runId: string;
+  /** The bundle folder's last commit, in the index's hfRepo. */
+  hfCommitSha: string;
+  /** The date of the bundle folder's last commit. */
+  stagedAt: string;
+  copiedAt: string;
+  /** A digest of every file in the bundle's folder, by path and git blob ID. */
+  folderFingerprint: string;
+  summary: StagedBundleSummary;
+  /** Why the copied files can't be read as the summary needs, if they can't. */
+  problem: string | null;
+  files: Partial<Record<StagedBundleFileName, StagingRunFileRecord>>;
+  /** Files the bundle has that were too large to copy. */
+  omittedFiles?: StagedBundleFileName[];
+  treeCheck: StagingRunTreeCheck | null;
+  /** When the job found the bundle's folder gone from Hugging Face. */
+  removedAt?: string;
+}
+
 export interface StagingRunFilesIndex {
   schemaVersion: typeof STAGING_RUN_FILES_SCHEMA_VERSION;
   country: MicrocosmCountry;
   hfRepo: string | null;
   updatedAt: string | null;
   runs: Record<string, StagingRunRecord>;
+  /**
+   * The staged bundles, by run ID. A bundle and a run of the same ID have a
+   * record each. An index a collector before 0.1.11 wrote has none, and
+   * reads with an empty object.
+   */
+  stagedBundles?: Record<string, StagedBundleRecord>;
 }
 
 export interface StoredStagingRunFilesIndex {
@@ -175,6 +237,12 @@ export function stagingRunFilePath(country: MicrocosmCountry, runId: string, sha
   return `staging-run-files/${country}/runs/${runId}/${sha256}.gz`;
 }
 
+export function stagedBundleFilePath(country: MicrocosmCountry, runId: string, sha256: string): string {
+  if (!STAGING_RUN_ID.test(runId)) throw new Error("Invalid staged bundle run ID.");
+  if (!isSha256(sha256)) throw new Error("Invalid staged bundle file digest.");
+  return `staging-run-files/${country}/staged/${runId}/${sha256}.gz`;
+}
+
 export function emptyStagingRunFilesIndex(country: MicrocosmCountry): StagingRunFilesIndex {
   return {
     schemaVersion: STAGING_RUN_FILES_SCHEMA_VERSION,
@@ -182,6 +250,7 @@ export function emptyStagingRunFilesIndex(country: MicrocosmCountry): StagingRun
     hfRepo: null,
     updatedAt: null,
     runs: {},
+    stagedBundles: {},
   };
 }
 
@@ -199,7 +268,11 @@ export function parseStagingRunFilesIndex(value: unknown, country: MicrocosmCoun
   if (!index.runs || typeof index.runs !== "object" || Array.isArray(index.runs)) {
     throw new Error("The staging run files index has no runs.");
   }
-  return index as StagingRunFilesIndex;
+  const stagedBundles = index.stagedBundles ?? {};
+  if (typeof stagedBundles !== "object" || Array.isArray(stagedBundles)) {
+    throw new Error("The staging run files index's stagedBundles is not an object.");
+  }
+  return { ...index, stagedBundles } as StagingRunFilesIndex;
 }
 
 /** The country's index and its ETag; an empty index while the store has none. */
@@ -363,5 +436,145 @@ export async function loadCopiedStagingRun(options: {
       sha256: record.files["artifacts/staged_dataset.json"]!.sha256,
     },
     omitted_files: record.omittedFiles ?? [],
+  };
+}
+
+const STAGED_MANIFEST_SCHEMA_NAME = "microcosm.staged-dataset.manifest";
+const VERIFICATION_REPORT_KIND = "microcosm_verification_report";
+// The form Microcosm writes expires_at in: a UTC time to the second.
+const UTC_TIME = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$/;
+
+type StagedBundleReportFields = Omit<StagedBundleSummary, "expiresAt">;
+
+const NO_REPORT: StagedBundleReportFields = {
+  verdict: null,
+  releaseCandidate: null,
+  release: null,
+  build: null,
+  modes: null,
+  blocking: null,
+};
+
+function isJsonObject(value: unknown): value is JsonObject {
+  return Boolean(value) && typeof value === "object" && !Array.isArray(value);
+}
+
+// Why the staged manifest can't be read as this bundle's, if it can't.
+function stagedManifestProblem(runId: string, manifest: JsonObject | null): string | null {
+  if (!manifest) return "staged_manifest.json is not a JSON object";
+  if (manifest.schema_name !== STAGED_MANIFEST_SCHEMA_NAME) {
+    return `staged_manifest.json's schema_name is not ${STAGED_MANIFEST_SCHEMA_NAME}`;
+  }
+  if (manifest.schema_version !== 1) return "staged_manifest.json's schema_version is not 1";
+  if (manifest.run_id !== runId) return `staged_manifest.json names run ${String(manifest.run_id)}, not ${runId}`;
+  return null;
+}
+
+// A time of the form YYYY-MM-DDTHH:MM:SSZ that names a real moment, so that
+// 2027-02-30T00:00:00Z, which Date.parse moves to March, is refused.
+function isUtcTime(value: unknown): value is string {
+  if (typeof value !== "string" || !UTC_TIME.test(value)) return false;
+  const time = Date.parse(value);
+  return !Number.isNaN(time) && new Date(time).toISOString() === value.replace("Z", ".000Z");
+}
+
+// One group of a verification report, or why it can't be read.
+function reportGroup(
+  groups: JsonObject,
+  name: "build" | "promotion",
+): { mode: VerificationGroupMode; blocking: string[] } | string {
+  const group = groups[name];
+  if (!isJsonObject(group)) return `verification_report.json's groups.${name} is not an object`;
+  if (!(VERIFICATION_GROUP_MODES as readonly unknown[]).includes(group.mode)) {
+    return `verification_report.json's groups.${name}.mode is not enforce, report or skip`;
+  }
+  const blocking = group.blocking;
+  if (!Array.isArray(blocking) || !blocking.every((check) => typeof check === "string")) {
+    return `verification_report.json's groups.${name}.blocking is not a list of strings`;
+  }
+  return { mode: group.mode as VerificationGroupMode, blocking: blocking as string[] };
+}
+
+// A verification report's summary fields, or why the report isn't usable.
+function reportFields(report: JsonObject | null): StagedBundleReportFields | string {
+  if (!report) return "verification_report.json is not a JSON object";
+  if (report.kind !== VERIFICATION_REPORT_KIND) {
+    return `verification_report.json's kind is not ${VERIFICATION_REPORT_KIND}`;
+  }
+  if (report.schema_version !== 1) return "verification_report.json's schema_version is not 1";
+  if (report.verdict !== "passed" && report.verdict !== "failed") {
+    return "verification_report.json's verdict is neither passed nor failed";
+  }
+  if (typeof report.release_candidate !== "boolean") {
+    return "verification_report.json's release_candidate is not a boolean";
+  }
+  if (typeof report.release !== "string") return "verification_report.json's release is not a string";
+  if (typeof report.build !== "string") return "verification_report.json's build is not a string";
+  const groups = isJsonObject(report.groups) ? report.groups : {};
+  const build = reportGroup(groups, "build");
+  if (typeof build === "string") return build;
+  const promotion = reportGroup(groups, "promotion");
+  if (typeof promotion === "string") return promotion;
+  return {
+    verdict: report.verdict,
+    releaseCandidate: report.release_candidate,
+    release: report.release,
+    build: report.build,
+    modes: { build: build.mode, promotion: promotion.mode },
+    blocking: { build: build.blocking, promotion: promotion.blocking },
+  };
+}
+
+// The bundle's report fields, null without a report, or why its report can't
+// be used: it must be the one the staged manifest lists, by SHA-256.
+function stagedReportFields(
+  manifest: JsonObject,
+  report: Uint8Array | null,
+  omittedFiles: readonly string[],
+): StagedBundleReportFields | string | null {
+  if (!report) {
+    return omittedFiles.includes("verification_report.json") ? "verification_report.json is too large to copy" : null;
+  }
+  const listed = isJsonObject(manifest.files) ? manifest.files["verification_report.json"] : null;
+  const declaredSha256 = isJsonObject(listed) ? listed.sha256 : null;
+  if (declaredSha256 !== createHash("sha256").update(report).digest("hex")) {
+    return "the report isn't the one the staged manifest records";
+  }
+  return reportFields(stagingJsonObjectOrNull(report));
+}
+
+/**
+ * The summary of a staged bundle from its copied files, by name, and why its
+ * files can't be read as the summary needs, if they can't. `omittedFiles`
+ * names the bundle's files that were too large to copy. Without a usable
+ * staged manifest for this run, every field is null. Without a usable report
+ * that the staged manifest lists, the report fields are null, which is no
+ * problem when the bundle has no report: bundles staged before verification
+ * reports existed have none. Several problems are joined with "; ".
+ */
+export function stagedBundleSummary(
+  runId: string,
+  files: ReadonlyMap<string, Uint8Array>,
+  omittedFiles: readonly string[] = [],
+): { summary: StagedBundleSummary; problem: string | null } {
+  const manifestBytes = files.get("staged_manifest.json");
+  const manifest = manifestBytes ? stagingJsonObjectOrNull(manifestBytes) : null;
+  const manifestProblem = !manifestBytes
+    ? omittedFiles.includes("staged_manifest.json")
+      ? "staged_manifest.json is too large to copy"
+      : "no staged_manifest.json"
+    : stagedManifestProblem(runId, manifest);
+  if (manifestProblem || !manifest) {
+    return { summary: { ...NO_REPORT, expiresAt: null }, problem: manifestProblem };
+  }
+  const problems: string[] = [];
+  const declaredExpiry = manifest.expires_at ?? null;
+  const expiresAt = declaredExpiry === null || isUtcTime(declaredExpiry) ? declaredExpiry : null;
+  if (declaredExpiry !== null && expiresAt === null) problems.push("expires_at is not a UTC time");
+  const report = stagedReportFields(manifest, files.get("verification_report.json") ?? null, omittedFiles);
+  if (typeof report === "string") problems.push(report);
+  return {
+    summary: { ...(report === null || typeof report === "string" ? NO_REPORT : report), expiresAt },
+    problem: problems.length ? problems.join("; ") : null,
   };
 }
