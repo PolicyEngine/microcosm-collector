@@ -2374,8 +2374,8 @@ Content-Type: application/json
  "hf_ref": "refs/heads/main", "hf_commit": "<40 lowercase hex digits>"}
 ```
 
-- `country` is `us`, `uk` or `be`, and `kind` is `release` or `staging`;
-  `staging` is refused for `be`, which has no staging repo.
+- `country` is `us`, `uk`, `be` or `nz`, and `kind` is `release` or `staging`;
+  `staging` is refused for `nz`, which has no staging repo.
 - `hf_repo` must be the collector's own repo for that country and kind
   (`RELEASE_REPOS` or `STAGING_REPOS` in `telemetry_collector/calibration_trees.py`).
   The dashboard's repo names come from its deployment settings and the
@@ -2447,7 +2447,7 @@ delivery cover a failed one.
 | A token that is malformed, expired, or for another issuer or audience | 401 | `The Vercel OIDC token is invalid or expired.` |
 | A valid token whose team, project or environment isn't a caller | 403 | `This Vercel project and environment may not queue calibration tree builds.` |
 | Vercel's signing keys can't be read, and none usable is cached | 503, without `Retry-After` | `Vercel's token signing keys could not be read.` |
-| A body that isn't JSON, has an unknown field, an unregistered country, `staging` for BE, or a malformed repo, ref or commit | 422 | FastAPI's `detail`, each error without its `input`, and with `(unknown field)` in its `loc` in place of a key that isn't one of the request's fields, so that the answer repeats nothing the caller chose |
+| A body that isn't JSON, has an unknown field, an unregistered country, `staging` for NZ, or a malformed repo, ref or commit | 422 | FastAPI's `detail`, each error without its `input`, and with `(unknown field)` in its `loc` in place of a key that isn't one of the request's fields, so that the answer repeats nothing the caller chose |
 | `hf_repo` isn't the collector's repo for the country and kind | 422 | `{"detail", "code": "repo_not_registered"}` |
 | The request table can't be written, or Cloud Tasks can't be reached or answers anything but 200 or 409 | 503, `Retry-After: 30` | `{"detail", "code": "worker_queue_unavailable"}` |
 | A deployment is in progress | 503, `Retry-After: 60` | as every route answers then |
@@ -2493,7 +2493,7 @@ reconcile-calibration-trees --country <cc> [--kind release|staging]
 [--request-id <task ID>] [--dry-run] [--include-older-runs]` reads the
 country's repos at their head commit with the GitHub Actions publisher's
 listing rules ported to
-Python. Without `--kind` it covers both kinds, or only releases for BE.
+Python. Without `--kind` it covers both kinds, or only releases for NZ.
 
 - **Release:** every build the release repo's `releases.json` lists,
   withdrawn ones included, read by `telemetry_collector/releases_record.py`,
@@ -2534,7 +2534,10 @@ Python. Without `--kind` it covers both kinds, or only releases for BE.
   Face request. Runs are stored ten at a time, and no batch starts after 40
   minutes, so a later execution carries on from what is stored. A run whose
   folder has gone from the listing is marked removed, and the package's readers
-  leave it out until the folder returns. A file over 64 MiB is named in the run's
+  leave it out until the folder returns. A staging repo with no run folder and no
+  staged bundle gets an index with no records, when the store holds none for its
+  country, so a reader can tell it from one the command never read; one that holds
+  any gets its index with the first copy. A file over 64 MiB is named in the run's
   record instead of being copied. The copies hold what the files say. The job works out no status of its own: an unfinished
   run's status comes from telemetry when a page is requested.
 - **Trees of staging runs.** A run with calibration diagnostics has a tree,
@@ -2685,7 +2688,7 @@ The copy step's `outcome`:
 The command exits 0 when the run is complete, 1 when anything ended in
 `error`, `deferred` or `lock_wait_expired`, or the latest step or the copy
 step failed and may be tried again, and 2 for an argument error,
-such as `--kind staging` for BE, a `--request-id` of another country or
+such as `--kind staging` for NZ, a `--request-id` of another country or
 kind, or `--request-id` beside `--dry-run`. It needs `DATABASE_URL`,
 `COLLECTOR_HF_READ_TOKEN` and `COLLECTOR_CALIBRATION_TREE_BLOB_TOKEN`, which
 the worker job has, and stops with a message naming a missing one.
@@ -3024,7 +3027,9 @@ and, for a 404, Hugging Face's `X-Error-Code`, so a missing file
 (`EntryNotFound`) can be told from a missing repo or revision
 (`RepoNotFound`, `RevisionNotFound`).
 
-The datasets the worker jobs read are listed once, in `HUGGINGFACE_DATASETS`:
+The datasets the worker jobs read are listed once, in `HUGGINGFACE_DATASETS`.
+BE's staging repo is named here by its entry in
+`telemetry_collector/calibration_trees.py`:
 
 | Dataset | Holds | In the token's scope |
 |---|---|---|
@@ -3034,6 +3039,7 @@ The datasets the worker jobs read are listed once, in `HUGGINGFACE_DATASETS`:
 | `policyengine/microcosm-nz` | New Zealand releases | no: it is public |
 | `policyengine/populace-us-staging` | US staging builds and run files | yes |
 | `policyengine/populace-uk-staging` | UK staging builds and run files | yes |
+| `STAGING_REPOS["be"]` | BE staging builds and run files | yes |
 
 Setting up each environment's token is a manual step, repeated whenever a
 dataset is added here:

@@ -160,6 +160,7 @@ RELEASE_REPOS: Mapping[str, str] = {
 STAGING_REPOS: Mapping[str, str] = {
     "us": "policyengine/populace-us-staging",
     "uk": "policyengine/populace-uk-staging",
+    "be": "policyengine/populace-be-staging",
 }
 #: Each country's default (national) release, for a release repo without
 #: ``releases.json``: there, a build of it becomes the country's latest. The

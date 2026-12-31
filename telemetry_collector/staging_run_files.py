@@ -159,12 +159,17 @@ class CopiedFiles:
 
     runs: dict[str, dict[str, Any]]
     staged_bundles: dict[str, dict[str, Any]]
+    #: Whether the store holds the country's index. Without one, the command
+    #: answers an index with no records.
+    stored: bool
 
 
 def read_copied_files(commands: TreeCommands, country: str) -> CopiedFiles:
     """The records of the country's copied runs and staged bundles.
 
-    An index written before staged bundles were copied has none.
+    An index written before staged bundles were copied has none. Every stored
+    index has its ``updatedAt``, which is null only in the answer for a store
+    without one.
     """
 
     answer = _answer(commands, ["read", country], MANIFEST_READ_TIMEOUT_SECONDS)
@@ -176,7 +181,11 @@ def read_copied_files(commands: TreeCommands, country: str) -> CopiedFiles:
         raise CalibrationTreeCommandError(
             "The staging run files index's stagedBundles is not an object."
         )
-    return CopiedFiles(runs=runs, staged_bundles=staged_bundles)
+    return CopiedFiles(
+        runs=runs,
+        staged_bundles=staged_bundles,
+        stored=answer.get("updatedAt") is not None,
+    )
 
 
 def read_tree_sources(

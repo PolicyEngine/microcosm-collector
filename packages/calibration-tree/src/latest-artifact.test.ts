@@ -3012,7 +3012,7 @@ const BE_COUNTRY_DEFAULTS: ArtifactCountry = {
   geography_id: null,
   geography_label: "Belgium",
   repository_visibility: "private",
-  capabilities: ["calibration", "targets", "compare", "cross_dataset"],
+  capabilities: ["calibration", "targets", "compare", "cross_dataset", "staging"],
 };
 
 test("releaseCountry falls back to the registration when the manifest has no country block", () => {
@@ -3085,7 +3085,7 @@ test("releaseCountry ignores a block whose code names another country", () => {
 test("releaseCountry narrows capabilities to the registration and never widens them", () => {
   expect(
     releaseCountry(
-      { country: { code: "be", capabilities: ["targets", "staging", "calibration", "bogus", 3] } },
+      { country: { code: "be", capabilities: ["targets", "pipeline", "calibration", "bogus", 3] } },
       "be",
     ).capabilities,
   ).toEqual(["calibration", "targets"]);

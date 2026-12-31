@@ -577,6 +577,9 @@ class _Reconciliation:
     removed_run_ids: list[str] = field(default_factory=list)
     #: Copied staged bundles whose folders are gone from the staging repo.
     removed_bundle_ids: list[str] = field(default_factory=list)
+    #: The store holds no index of the staging repo, which holds no run and no
+    #: staged bundle to copy, so an index with no records is still to be stored.
+    index_missing: bool = False
     staging_commit: str | None = None
 
     def __post_init__(self) -> None:
@@ -652,13 +655,15 @@ class _Reconciliation:
 
     def record_tree_checks(self) -> Iterator[ReconcileOutcome]:
         """Keep this execution's settled tree results, and the folders found
-        removed, in the index records of the runs and staged bundles."""
+        removed, in the index records of the runs and staged bundles. With
+        neither, store an index with no records if it is missing."""
 
         if self.dry_run or not (
             self.tree_checks
             or self.removed_run_ids
             or self.bundle_tree_checks
             or self.removed_bundle_ids
+            or self.index_missing
         ):
             return
         repo = STAGING_REPOS[self.country]
@@ -679,8 +684,10 @@ class _Reconciliation:
                 "error",
                 hf_repo=repo,
                 reason=(
-                    "The tree results of the runs and staged bundles could not be "
-                    f"recorded: {_described(error)}"
+                    f"An index with no records could not be stored: {_described(error)}"
+                    if self.index_missing
+                    else "The tree results of the runs and staged bundles could not "
+                    f"be recorded: {_described(error)}"
                 ),
                 incomplete=True,
             )
@@ -689,6 +696,7 @@ class _Reconciliation:
         self.bundle_tree_checks.clear()
         self.removed_run_ids = []
         self.removed_bundle_ids = []
+        self.index_missing = False
 
     def run_files_request(
         self,
@@ -700,7 +708,8 @@ class _Reconciliation:
         bundle_tree_checks: Sequence[Mapping[str, Any]] = (),
     ) -> dict[str, Any]:
         """A publication request: a batch of copies, or, with neither runs nor
-        bundles, the settled tree results and the folders found removed."""
+        bundles, the settled tree results and the folders found removed. With
+        none of these it stores the index with the records it already has."""
 
         copies = bool(runs or bundles)
         return {
@@ -924,6 +933,10 @@ class _Reconciliation:
         bundle_folders = staging_run_files.staged_bundle_folders(listed)
         self.removed_run_ids = _removed(copied_runs, folders)
         self.removed_bundle_ids = _removed(copied.staged_bundles, bundle_folders)
+        # An index with no records tells its readers that the staging repo holds
+        # nothing. A run or bundle there gets the index with its first copy, so
+        # one that could not be copied is never reported as absent.
+        self.index_missing = not (copied.stored or folders or bundle_folders)
         # A schema-1 runs.json makes a folder without a run manifest a run,
         # and only such a folder needs it.
         index: dict[str, Mapping[str, Any]] | None = None
