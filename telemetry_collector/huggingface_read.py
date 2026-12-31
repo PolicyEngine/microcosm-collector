@@ -164,6 +164,7 @@ HUGGINGFACE_DATASETS: Final[tuple[HuggingFaceDataset, ...]] = (
     ),
     HuggingFaceDataset("policyengine/populace-us-staging", DatasetPurpose.STAGING),
     HuggingFaceDataset("policyengine/populace-uk-staging", DatasetPurpose.STAGING),
+    HuggingFaceDataset("policyengine/populace-be-staging", DatasetPurpose.STAGING),
 )
 
 

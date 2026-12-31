@@ -117,6 +117,19 @@ def staged_bundle_folders(listed: Iterable[DatasetFile]) -> dict[str, RunFolder]
     return _folders(listed, _STAGED_PREFIX, COPIED_STAGED_BUNDLE_FILES)
 
 
+def has_unusable_folder_name(listed: Iterable[DatasetFile]) -> bool:
+    """Whether a folder under ``runs/`` or ``staged/`` in a staging repo's file
+    listing has a name no run ID has. ``run_folders`` and
+    ``staged_bundle_folders`` leave such a folder out."""
+
+    return any(
+        dataset_file.path.startswith((f"{_RUNS_PREFIX}/", f"{_STAGED_PREFIX}/"))
+        and dataset_file.path.count("/") > 1
+        and _RUN_FILE.fullmatch(dataset_file.path) is None
+        for dataset_file in listed
+    )
+
+
 #: The command's exit when the store holds no index for the tree asked about.
 EXIT_NO_TREE: Final = 2
 
@@ -159,12 +172,17 @@ class CopiedFiles:
 
     runs: dict[str, dict[str, Any]]
     staged_bundles: dict[str, dict[str, Any]]
+    #: Whether the store holds the country's index. Without one, the command
+    #: answers an index with no records.
+    stored: bool
 
 
 def read_copied_files(commands: TreeCommands, country: str) -> CopiedFiles:
     """The records of the country's copied runs and staged bundles.
 
-    An index written before staged bundles were copied has none.
+    An index written before staged bundles were copied has none. Every stored
+    index has its ``updatedAt``, which is null only in the answer for a store
+    without one.
     """
 
     answer = _answer(commands, ["read", country], MANIFEST_READ_TIMEOUT_SECONDS)
@@ -176,7 +194,11 @@ def read_copied_files(commands: TreeCommands, country: str) -> CopiedFiles:
         raise CalibrationTreeCommandError(
             "The staging run files index's stagedBundles is not an object."
         )
-    return CopiedFiles(runs=runs, staged_bundles=staged_bundles)
+    return CopiedFiles(
+        runs=runs,
+        staged_bundles=staged_bundles,
+        stored=answer.get("updatedAt") is not None,
+    )
 
 
 def read_tree_sources(

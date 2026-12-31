@@ -31,6 +31,7 @@ from telemetry_collector.huggingface_read import (
     DatasetPurpose,
     HuggingFaceReader,
     HuggingFaceReadSettings,
+    token_scope,
 )
 from tests.huggingface_fakes import CONTENT_HOST, FakeHuggingFace
 
@@ -91,6 +92,19 @@ def run_main(
 
 def problems(log_entries: list[dict]) -> list[dict]:
     return [entry for entry in log_entries if "code" in entry]
+
+
+def test_the_be_staging_repo_is_in_the_token_scope() -> None:
+    be_staging = "policyengine/populace-be-staging"
+    hub = hub_with_every_dataset()
+
+    exit_code, log_entries = run_main(hub)
+
+    assert be_staging in token_scope()
+    assert f"/api/datasets/{be_staging}" in dataset_information_requests(hub)
+    # A staging repo holds no releases.json, so the check looks for none.
+    assert exit_code == 0
+    assert problems(log_entries) == []
 
 
 def test_every_dataset_answering_200_passes_the_token_check() -> None:

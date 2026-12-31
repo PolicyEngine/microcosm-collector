@@ -281,6 +281,9 @@ class StandInBun:
     #: The source files of stored trees, by build ID; any other stored tree
     #: was built from this module's diagnostics and manifests.
     tree_sources: dict[str, dict[str, Any]] = field(default_factory=dict)
+    #: When the store's index was last written, as the read action prints it:
+    #: ``None`` while the store holds none.
+    index_updated_at: str | None = None
     #: Exit codes for the run-file command's actions.
     run_file_exits: dict[str, int] = field(default_factory=dict)
     #: What the publication reports of a stored tree it used, by source.
@@ -326,6 +329,7 @@ class StandInBun:
         if action == "read":
             answer: dict[str, Any] = {
                 "schemaVersion": 1,
+                "updatedAt": self.index_updated_at,
                 "runs": self.copied_runs,
                 "stagedBundles": self.copied_staged_bundles,
             }
@@ -369,6 +373,7 @@ class StandInBun:
                 if run_id in self.copied_runs:
                     self.copied_runs[run_id]["removedAt"] = "2026-11-19T12:00:00Z"
             self._publish_staged_bundles(request, call, answer)
+            self.index_updated_at = "2026-11-19T12:00:00.000Z"
         return subprocess.CompletedProcess(argv, 0, json.dumps(answer), "")
 
     def _publish_staged_bundles(
@@ -938,18 +943,20 @@ def test_each_invalid_entry_is_refused_and_the_rest_of_the_country_continues(
         assert request.url.path.split("/")[3:5] != ["someone", "populace-us"]
 
 
-def test_belgium_has_no_staging_repo_so_a_staging_entry_naming_one_is_invalid() -> None:
-    be_staging = staging_entry(
-        "be-calibration-attempt-1",
-        country="be",
-        repo="policyengine/populace-be-staging",
+def test_new_zealand_has_no_staging_repo_so_a_staging_entry_naming_one_is_invalid() -> (
+    None
+):
+    nz_staging = staging_entry(
+        "nz-calibration-attempt-1",
+        country="nz",
+        repo="policyengine/microcosm-nz-staging",
     )
     backfill = Backfill(
-        production=Production({"be": production_manifest("be", [be_staging])}),
+        production=Production({"nz": production_manifest("nz", [nz_staging])}),
         hugging_face=hugging_face_with({}),
     )
 
-    [outcome] = backfill.run(countries=["be"], dry_run=True)
+    [outcome] = backfill.run(countries=["nz"], dry_run=True)
 
     assert outcome.outcome == "invalid"
     assert backfill.hugging_face.requests == []

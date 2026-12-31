@@ -67,6 +67,7 @@ def test_the_collector_reads_the_registered_release_and_staging_datasets() -> No
         "policyengine/microcosm-nz": DatasetPurpose.RELEASES,
         "policyengine/populace-us-staging": DatasetPurpose.STAGING,
         "policyengine/populace-uk-staging": DatasetPurpose.STAGING,
+        "policyengine/populace-be-staging": DatasetPurpose.STAGING,
     }
     assert len(HUGGINGFACE_DATASETS) == len(datasets)
 
@@ -77,6 +78,7 @@ def test_the_token_is_scoped_to_every_dataset_except_the_public_us_releases() ->
         "policyengine/populace-be-private",
         "policyengine/populace-us-staging",
         "policyengine/populace-uk-staging",
+        "policyengine/populace-be-staging",
     ]
 
 

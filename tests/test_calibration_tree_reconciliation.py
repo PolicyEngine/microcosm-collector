@@ -78,6 +78,7 @@ US_STAGING = "policyengine/populace-us-staging"
 UK_RELEASES = "policyengine/populace-uk-private"
 UK_STAGING = "policyengine/populace-uk-staging"
 BE_RELEASES = "policyengine/populace-be-private"
+BE_STAGING = "policyengine/populace-be-staging"
 US_RELEASE = "microcosm-us-2025"
 OLDER_BUILD = "us-calibration-attempt-20261019T083323Z-6cba5d71"
 CURRENT_BUILD = "us-calibration-attempt-20261101T120000Z-0a1b2c3d"
@@ -2871,9 +2872,179 @@ def test_last_commits_that_can_t_be_read_are_an_error_for_the_kind() -> None:
     assert reconciliation.bun.steps("build") == []
 
 
-def test_belgium_has_no_staging_repo_to_reconcile() -> None:
+def test_new_zealand_has_no_staging_repo_to_reconcile() -> None:
     with pytest.raises(ValueError):
-        Reconciliation().run(country="be", kinds=["staging"])
+        Reconciliation().run(country="nz", kinds=["staging"])
+
+
+# A staging repo whose index the store does not hold yet -----------------------------
+
+
+def be_staging_reconciliation(files: Mapping[str, bytes]) -> Reconciliation:
+    """BE's staging repo with ``files``, and a store without its staging index."""
+
+    if "be" not in reconciliation_module().STAGING_REPOS:
+        pytest.fail("The collector has no BE staging repo yet.")
+    reconciliation = Reconciliation()
+    reconciliation.hugging_face.add_dataset(
+        BE_STAGING, dict(files)
+    ).default_commit_date = RECENT_COMMIT_DATE
+    reconciliation.bun.store = store_manifest("be")
+    return reconciliation
+
+
+def published_requests(reconciliation: Reconciliation) -> list[dict[str, Any]]:
+    """The request of each publication of run files, in order."""
+
+    return [call["request"] for call in reconciliation.bun.steps("run files publish")]
+
+
+def empty_index_request(reconciliation: Reconciliation) -> dict[str, Any]:
+    """The request that stores an index with no records for BE's staging repo."""
+
+    return {
+        "country": "be",
+        "hfRepo": BE_STAGING,
+        "hfCommitSha": head_commit(reconciliation.hugging_face, BE_STAGING),
+        "runs": [],
+        "treeChecks": [],
+        "removedRunIds": [],
+        "stagedBundles": [],
+        "stagedBundleTreeChecks": [],
+        "removedStagedBundleIds": [],
+    }
+
+
+def test_a_staging_repo_with_nothing_to_copy_gets_an_empty_index() -> None:
+    # None of these files is in a folder under runs/ or staged/.
+    reconciliation = be_staging_reconciliation(
+        {
+            ".gitattributes": b"*.h5 lfs",
+            "runs/.gitkeep": b"",
+            "staged/.gitkeep": b"",
+            "verification/_check/read.txt": b"read",
+        }
+    )
+
+    outcomes = reconciliation.run(country="be", kinds=["staging"])
+
+    assert outcomes == []
+    assert published_requests(reconciliation) == [empty_index_request(reconciliation)]
+
+
+def test_a_staging_repo_with_only_other_folders_gets_an_empty_index() -> None:
+    # The folder under runs/ holds no run documents, so there is no run to copy.
+    reconciliation = be_staging_reconciliation({"runs/notes/readme.txt": b"notes"})
+
+    [outcome] = reconciliation.run(country="be", kinds=["staging"])
+
+    assert (outcome.source_id, outcome.outcome) == ("notes", "not_a_run")
+    assert published_requests(reconciliation) == [empty_index_request(reconciliation)]
+
+
+def test_an_unread_run_list_leaves_the_empty_index_unstored() -> None:
+    # While runs.json can't be read, a folder without a run manifest may be a run.
+    reconciliation = be_staging_reconciliation(
+        {"runs/notes/readme.txt": b"notes", **schema_1_index({"notes": "passed"})}
+    )
+    dataset = reconciliation.hugging_face.datasets[BE_STAGING]
+    dataset.file_answers["runs.json"] = (503, None)
+
+    [outcome] = reconciliation.run(country="be", kinds=["staging"])
+
+    assert (outcome.source_id, outcome.outcome) == ("notes", "error")
+    assert outcome.incomplete is True
+    assert published_requests(reconciliation) == []
+
+
+@pytest.mark.parametrize(
+    ("folder", "results"),
+    [
+        ("runs/latest", ["unbuildable"]),
+        ("staged/latest", ["unbuildable"]),
+        ("runs/be test", []),
+        ("staged/_be-test", []),
+    ],
+)
+def test_a_folder_with_an_unusable_name_leaves_the_empty_index_unstored(
+    folder: str, results: list[str]
+) -> None:
+    # It may hold a run or a bundle, so the staging repo is not known to be empty.
+    reconciliation = be_staging_reconciliation({f"{folder}/run_manifest.json": b"{}"})
+
+    outcomes = reconciliation.run(country="be", kinds=["staging"])
+
+    assert [outcome.outcome for outcome in outcomes] == results
+    assert published_requests(reconciliation) == []
+
+
+def test_a_stored_index_is_not_written_again_when_nothing_changed() -> None:
+    reconciliation = be_staging_reconciliation({})
+    reconciliation.run(country="be", kinds=["staging"])
+    assert reconciliation.bun.index_updated_at is not None
+
+    outcomes = reconciliation.run(country="be", kinds=["staging"])
+
+    assert outcomes == []
+    assert len(reconciliation.bun.steps("run files read")) == 2
+    assert len(published_requests(reconciliation)) == 1
+
+
+def test_a_dry_run_stores_no_empty_index() -> None:
+    reconciliation = be_staging_reconciliation({})
+
+    outcomes = reconciliation.run(country="be", kinds=["staging"], dry_run=True)
+
+    assert outcomes == []
+    assert published_requests(reconciliation) == []
+
+
+def test_an_empty_index_that_can_t_be_stored_leaves_the_run_incomplete() -> None:
+    reconciliation = be_staging_reconciliation({})
+    reconciliation.bun.run_file_exits["publish"] = 3
+
+    [outcome] = reconciliation.run(country="be", kinds=["staging"])
+
+    assert (outcome.source_id, outcome.outcome) == (None, "error")
+    assert outcome.hf_repo == BE_STAGING
+    assert outcome.incomplete is True
+    assert outcome.reason.startswith("An index with no records could not be stored: ")
+
+
+@pytest.mark.parametrize("folder", ["runs", "staged"])
+def test_an_uncopied_run_or_bundle_is_never_hidden_by_an_empty_index(
+    folder: str,
+) -> None:
+    # An index with no records tells the dashboard that the staging repo holds
+    # nothing, so none is stored while a run or bundle there has no copy.
+    files = (
+        structured_staging_run(RUN_ID) if folder == "runs" else staged_bundle(BUNDLE_ID)
+    )
+    reconciliation = be_staging_reconciliation(files)
+    dataset = reconciliation.hugging_face.datasets[BE_STAGING]
+    # The bundle has no last commit, and the run is left to the backfill.
+    dataset.last_commits[f"staged/{BUNDLE_ID}"] = None
+    dataset.last_commits[f"runs/{RUN_ID}"] = (FOLDER_COMMIT, BEFORE_JOB_START_DATE)
+
+    outcomes = reconciliation.run(country="be", kinds=["staging"])
+
+    assert [outcome.outcome for outcome in outcomes] == [
+        "older_run" if folder == "runs" else "error"
+    ]
+    assert published_requests(reconciliation) == []
+
+
+def test_a_be_staged_bundle_s_report_is_copied_into_be_s_index() -> None:
+    reconciliation = be_staging_reconciliation(staged_bundle(BUNDLE_ID))
+
+    [outcome] = reconciliation.run(country="be", kinds=["staging"])
+
+    assert (outcome.source_id, outcome.outcome) == (BUNDLE_ID, "built")
+    assert field_of(outcome, "staged_bundle_files") == "copied"
+    [copied] = copied_staged_bundles(reconciliation)
+    assert copied[BUNDLE_ID]["verification_report.json"] == VERIFICATION_REPORT
+    first_request = published_requests(reconciliation)[0]
+    assert (first_request["country"], first_request["hfRepo"]) == ("be", BE_STAGING)
 
 
 # Both kinds, the lock and the store's manifest ------------------------------------

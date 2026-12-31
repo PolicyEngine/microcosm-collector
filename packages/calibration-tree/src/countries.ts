@@ -146,7 +146,14 @@ export const COUNTRY_REGISTRY = {
     geography: "Belgium",
     geography_id: null,
     visibility: "private",
-    capabilities: CALIBRATION_CAPABILITIES,
+    capabilities: [...CALIBRATION_CAPABILITIES, "staging"],
+    // No variable names another repository or a token: the collector reads this
+    // repository with its own token, and refuses a tree build request that names
+    // any other.
+    staging: {
+      repo: "policyengine/populace-be-staging",
+      revision: "main",
+    },
   },
   nz: {
     repo: "policyengine/microcosm-nz",
