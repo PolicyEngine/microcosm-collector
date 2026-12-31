@@ -2916,7 +2916,15 @@ def empty_index_request(reconciliation: Reconciliation) -> dict[str, Any]:
 
 
 def test_a_staging_repo_with_nothing_to_copy_gets_an_empty_index() -> None:
-    reconciliation = be_staging_reconciliation({".gitattributes": b"*.h5 lfs"})
+    # None of these files is in a folder under runs/ or staged/.
+    reconciliation = be_staging_reconciliation(
+        {
+            ".gitattributes": b"*.h5 lfs",
+            "runs/.gitkeep": b"",
+            "staged/.gitkeep": b"",
+            "verification/_check/read.txt": b"read",
+        }
+    )
 
     outcomes = reconciliation.run(country="be", kinds=["staging"])
 
