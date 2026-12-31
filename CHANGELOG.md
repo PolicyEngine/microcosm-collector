@@ -1,3 +1,10 @@
+## [0.40.0] - 2026-12-31
+
+### Added
+
+- BE staged builds go through the same path as the UK's. `calibration-diagnostics` submissions, tree build requests and the staging catch-up accept country `be` from BE's staging repo (`STAGING_REPOS["be"]`), the past-builds inventory lists it, and the daily Hugging Face check reads it, so the read token's scope must include it. The staging catch-up now stores an index with no records for a staging repo that holds no run and no staged bundle, when the store holds no index for its country. `@policyengine/calibration-tree` 0.1.12 gives `be` the `staging` capability and registers its staging repo.
+
+
 ## [0.39.0] - 2026-12-22
 
 ### Added
