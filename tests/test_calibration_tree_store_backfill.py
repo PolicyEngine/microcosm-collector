@@ -159,6 +159,7 @@ def test_the_steps_run_in_order_without_production_s_manifest(
         "releases.json be",
         "staging runs us",
         "staging runs uk",
+        "staging runs be",
         "source files",
     ]
     assert "production" not in steps.given
@@ -184,6 +185,7 @@ def test_production_s_manifest_is_backfilled_only_when_its_address_is_given(
         "production builds",
         "staging runs us",
         "staging runs uk",
+        "staging runs be",
         "source files",
     ]
     [given] = steps.given["production"]
@@ -461,14 +463,14 @@ def test_the_summary_has_one_part_per_step(monkeypatch: pytest.MonkeyPatch) -> N
 def test_without_production_s_manifest_the_summary_has_no_production_part() -> None:
     summary = store_backfill().summarize(
         [],
-        countries=["be"],
+        countries=["nz"],
         kinds=["release", "staging"],
         dry_run=True,
         production_builds=False,
     )
 
     assert summary["production_builds"] is None
-    # Belgium has no staging repo.
+    # New Zealand has no staging repo.
     assert summary["staging_runs"] == {}
     assert summary["dry_run"] is True
     assert summary["incomplete"] is False

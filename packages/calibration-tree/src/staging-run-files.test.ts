@@ -457,6 +457,24 @@ test("the run list is read from the index, newest first, without reading any run
   expect(reads).toEqual([stagingRunFilesIndexPath("uk")]);
 });
 
+test("a publication with nothing to copy stores an index with no records", async () => {
+  const { stagingRunFilesIndexPath } = await runFiles();
+  const store = new InMemoryBlobStore();
+
+  const answer = await publish(store, "be", []);
+
+  expect(answer).toEqual({ runs: {}, stagedBundles: {} });
+  expect(store.puts.map((put) => put.pathname)).toEqual([stagingRunFilesIndexPath("be")]);
+  expect(store.json(stagingRunFilesIndexPath("be"))).toEqual({
+    schemaVersion: 1,
+    country: "be",
+    hfRepo: HF_REPO,
+    updatedAt: NOW,
+    runs: {},
+    stagedBundles: {},
+  });
+});
+
 test("a country with no copies has an empty run list", async () => {
   const { loadCopiedStagingRuns } = await runFiles();
 

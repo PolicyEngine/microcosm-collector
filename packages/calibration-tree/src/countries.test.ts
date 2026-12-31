@@ -143,8 +143,22 @@ test("repository resolution applies explicit deployment overrides", () => {
     repo: "example/uk-staging",
     revision: "staging-revision",
   });
-  expect(resolveRegisteredStagingRepository("be", {})).toBeNull();
   expect(resolveRegisteredStagingRepository("nz", {})).toBeNull();
+});
+
+test("registers Belgium's staging repository without a token setting", () => {
+  expect(hasCapability("be", "staging")).toBe(true);
+  expect(resolveRegisteredStagingRepository("be", {})).toEqual({
+    repo: "policyengine/populace-be-staging",
+    revision: "main",
+  });
+  // The collector reads the repository with its own token and accepts tree build
+  // requests for this repository only, so there is no token variable and no
+  // variable that names another repository or revision.
+  expect(countryRegistration("be").staging).toEqual({
+    repo: "policyengine/populace-be-staging",
+    revision: "main",
+  });
 });
 
 test("fixture registrations are valid countries that requests cannot select", () => {
@@ -262,6 +276,7 @@ test("capability gates read the registration", () => {
     "targets",
     "compare",
     "cross_dataset",
+    "staging",
   ]);
   expect(countryCapabilities("nz")).toEqual(["calibration", "targets", "compare"]);
   expect(hasCapability("nz", "cross_dataset")).toBe(false);

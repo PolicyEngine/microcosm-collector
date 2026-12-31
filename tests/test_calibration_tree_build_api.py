@@ -394,6 +394,26 @@ def test_belgium_s_release_repo_is_accepted_for_a_release_run() -> None:
     assert row["last_hf_commit"] is None
 
 
+def test_a_be_staging_tree_build_is_accepted() -> None:
+    collector = build_collector()
+    task_id = f"calibration-trees-be-staging-{WINDOW}"
+
+    response = collector.post(
+        {
+            "country": "be",
+            "kind": "staging",
+            "hf_repo": "policyengine/populace-be-staging",
+        },
+        token=caller_token(),
+    )
+
+    assert response.status_code == 202, response.text
+    assert response.json()["task_id"] == task_id
+    assert collector.queue.calls[0]["arguments"] == reconcile_arguments(
+        "be", "staging", task_id
+    )
+
+
 def test_a_later_request_in_the_same_window_is_already_queued() -> None:
     collector = build_collector()
     first = collector.post(UK_STAGING_REQUEST, token=caller_token())
@@ -548,10 +568,10 @@ INVALID_BODIES: dict[str, Any] = {
     "an unknown field": {**UK_STAGING_REQUEST, "branch": "main"},
     "an unregistered country": {**UK_STAGING_REQUEST, "country": "fr"},
     "an upper-case country": {**UK_STAGING_REQUEST, "country": "UK"},
-    "staging for Belgium": {
-        "country": "be",
+    "staging for New Zealand": {
+        "country": "nz",
         "kind": "staging",
-        "hf_repo": "policyengine/populace-be-private",
+        "hf_repo": "policyengine/microcosm-nz",
     },
     "another kind": {**UK_STAGING_REQUEST, "kind": "comparison"},
     "no country": {

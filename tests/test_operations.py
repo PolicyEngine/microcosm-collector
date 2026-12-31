@@ -895,7 +895,8 @@ def test_the_reconcile_command_can_include_older_runs(
     [
         ("us", ["release", "staging"]),
         ("uk", ["release", "staging"]),
-        ("be", ["release"]),
+        ("be", ["release", "staging"]),
+        ("nz", ["release"]),
     ],
 )
 def test_without_a_kind_the_command_reconciles_every_kind_the_country_has(
@@ -915,7 +916,7 @@ def test_without_a_kind_the_command_reconciles_every_kind_the_country_has(
         [],
         ["--country", "fr"],
         ["--country", "uk", "--kind", "comparison"],
-        ["--country", "be", "--kind", "staging"],
+        ["--country", "nz", "--kind", "staging"],
         ["--country", "uk", "--kind", "staging", "--request-id", "anything"],
         [
             "--country",
@@ -957,7 +958,7 @@ def test_without_a_kind_the_command_reconciles_every_kind_the_country_has(
         "no-country",
         "unknown-country",
         "unknown-kind",
-        "belgian-staging",
+        "new-zealand-staging",
         "malformed-request-id",
         "request-id-of-another-kind",
         "request-id-of-another-country",

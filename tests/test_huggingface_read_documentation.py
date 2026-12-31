@@ -1,7 +1,9 @@
 """The README's setup steps name the same token, datasets and scope as the code."""
 
+import re
 from pathlib import Path
 
+from telemetry_collector.calibration_trees import STAGING_REPOS
 from telemetry_collector.huggingface_read import (
     GENERIC_TOKEN_VARIABLES,
     HUGGINGFACE_DATASETS,
@@ -10,6 +12,8 @@ from telemetry_collector.huggingface_read import (
 
 ROOT = Path(__file__).resolve().parents[1]
 SECTION_HEADING = "## Hugging Face read access"
+#: A dataset the README names by its entry in the code, not by its identifier.
+STAGING_REPO_ENTRY = re.compile(r'STAGING_REPOS\["([a-z]{2})"\]')
 
 
 def readme_section() -> str:
@@ -23,8 +27,11 @@ def dataset_rows(section: str) -> dict[str, list[str]]:
     rows = {}
     for row in section.splitlines():
         cells = [cell.strip() for cell in row.strip().strip("|").split("|")]
+        name = cells[0].strip("`")
         if row.startswith("| `policyengine/"):
-            rows[cells[0].strip("`")] = cells
+            rows[name] = cells
+        elif entry := STAGING_REPO_ENTRY.fullmatch(name):
+            rows[STAGING_REPOS[entry[1]]] = cells
     return rows
 
 

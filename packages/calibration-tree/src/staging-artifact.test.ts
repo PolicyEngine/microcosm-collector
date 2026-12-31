@@ -102,8 +102,9 @@ test("loads Armenia staging telemetry from Armenia's registered repository", asy
 test("names the country when staging is unavailable", () => {
   expect(stagingUnavailableReason("us")).toBeNull();
   expect(stagingUnavailableReason("uk")).toBeNull();
-  expect(stagingUnavailableReason("be")).toBe(
-    "Belgium has no staging repository.",
+  expect(stagingUnavailableReason("be")).toBeNull();
+  expect(stagingUnavailableReason("nz")).toBe(
+    "New Zealand has no staging repository.",
   );
   expect(stagingUnavailableReason("zz")).toBe(
     "Zedland has no staging repository.",
@@ -816,30 +817,30 @@ test("target-change cache duration follows whether a run can still change", () =
   expect(stagingTargetChangeCacheTtlSeconds(null)).toBe(30);
 });
 
-test("Belgium staging loaders return an empty state before resolving artifacts", async () => {
+test("New Zealand staging loaders return an empty state before resolving artifacts", async () => {
   const unavailable = {
     available: false as const,
     source_repo: null,
     revision: null,
-    detail: "Belgium has no staging repository.",
+    detail: "New Zealand has no staging repository.",
   };
 
-  expect(await loadStagingRuns(0, "be")).toEqual({
+  expect(await loadStagingRuns(0, "nz")).toEqual({
     ...unavailable,
     truncated: false,
     runs: [],
     incompatible_runs: [],
   });
-  expect(await loadStagingRun("", 0, "be")).toMatchObject({
+  expect(await loadStagingRun("", 0, "nz")).toMatchObject({
     ...unavailable,
     run_id: "",
     has_calibration: false,
     calibration: null,
   });
   expect(
-    await loadStagingTargetDiagnostics("http://example.test", "", 0, "be"),
+    await loadStagingTargetDiagnostics("http://example.test", "", 0, "nz"),
   ).toEqual({ ...unavailable, run_id: "" });
-  expect(await loadStagingComparison("", "latest", 0, "be")).toEqual({
+  expect(await loadStagingComparison("", "latest", 0, "nz")).toEqual({
     ...unavailable,
     run_id: "",
   });

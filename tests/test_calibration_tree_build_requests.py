@@ -130,7 +130,7 @@ def test_the_task_runs_the_reconcile_command_for_its_country_kind_and_request() 
     ("country", "kind", "task_id"),
     [
         ("fr", "release", "calibration-trees-fr-release-1"),
-        ("be", "staging", "calibration-trees-be-staging-1"),
+        ("nz", "staging", "calibration-trees-nz-staging-1"),
         ("us", "comparison", "calibration-trees-us-comparison-1"),
         ("us", "release", "calibration-trees-uk-release-1"),
         ("us", "release", "calibration-trees-us-staging-1"),

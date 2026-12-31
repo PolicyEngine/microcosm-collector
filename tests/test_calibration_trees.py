@@ -74,6 +74,7 @@ US_RELEASE_REPO = "policyengine/populace-us"
 US_DEFAULT_RELEASE = "microcosm-us-2024-national"
 US_BUILD = "populace-us-2024-spm-20261101"
 BE_RELEASE_REPO = "policyengine/populace-be-private"
+BE_STAGING_REPO = "policyengine/populace-be-staging"
 BE_RELEASE = "microcosm-be-2024-national"
 OTHER_BUILD = "uk-frs-calibration-attempt-20261101T000000Z-0a1b2c3d"
 CONTENTS = {
@@ -838,6 +839,34 @@ def test_a_staged_build_s_report_is_left_out_and_the_tree_is_stored(
     assert runner.events == ["build", "lock taken", "publication", "lock released"]
     artifacts = runner.call("build")["inputs"]["request.json"]["artifacts"]
     assert "verificationReport" not in artifacts
+    assert submission.record().result["verification_report_left_out"] == (
+        STAGED_REPORT_LEFT_OUT
+    )
+
+
+def test_a_be_staged_bundle_is_accepted() -> None:
+    runner = RecordingRunner()
+    submission = accepted_with_report(
+        provenance(
+            f"staged/{RUN_ID}",
+            release=BE_RELEASE,
+            repo=BE_STAGING_REPO,
+            country_code="BE",
+        ),
+        verification_report(country="be", release=BE_RELEASE),
+    )
+
+    outcome = submission.run(handler_with(runner))
+
+    assert outcome is JobOutcome.FINISHED
+    assert submission.record().status == "succeeded"
+    request = runner.call("build")["inputs"]["request.json"]
+    assert (request["country"], request["kind"]) == ("be", "staging")
+    assert request["hfRepo"] == BE_STAGING_REPO
+    assert request["label"] == BE_RELEASE
+    # As a UK or US staged build's, the report is kept in the staging index,
+    # which the staging catch-up writes, and not beside the tree.
+    assert "verificationReport" not in request["artifacts"]
     assert submission.record().result["verification_report_left_out"] == (
         STAGED_REPORT_LEFT_OUT
     )
