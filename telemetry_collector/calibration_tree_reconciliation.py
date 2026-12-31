@@ -94,7 +94,10 @@ Python:
   A staging repo with no run and no staged bundle gets an index with no
   records when the store holds none for its country, so its readers can tell it
   from a repo this command never read. One that holds any gets its index with
-  the first copy, and until then has none. A dry run stores no index.
+  the first copy, and until then has none. A folder under ``runs/`` or
+  ``staged/`` whose name is no run ID, ``latest`` included, may hold a run or a
+  bundle, so it keeps the index with no records from being stored until it is
+  removed or renamed. A dry run stores no index.
 
 A build whose folder (``releases/<release>/<build>`` or ``staged/<run>``) a
 ``queued`` or ``processing`` ``calibration-diagnostics`` submission holds is
@@ -1002,6 +1005,7 @@ class _Reconciliation:
             or runs
             or bundle_folders
             or any(outcome.outcome != "not_a_run" for outcome in finished)
+            or staging_run_files.has_unusable_folder_name(listed)
         )
         try:
             older_run_ids = self.runs_left_to_the_backfill(

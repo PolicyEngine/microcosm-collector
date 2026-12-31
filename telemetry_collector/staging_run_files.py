@@ -117,6 +117,19 @@ def staged_bundle_folders(listed: Iterable[DatasetFile]) -> dict[str, RunFolder]
     return _folders(listed, _STAGED_PREFIX, COPIED_STAGED_BUNDLE_FILES)
 
 
+def has_unusable_folder_name(listed: Iterable[DatasetFile]) -> bool:
+    """Whether a folder under ``runs/`` or ``staged/`` in a staging repo's file
+    listing has a name no run ID has. ``run_folders`` and
+    ``staged_bundle_folders`` leave such a folder out."""
+
+    return any(
+        dataset_file.path.startswith((f"{_RUNS_PREFIX}/", f"{_STAGED_PREFIX}/"))
+        and dataset_file.path.count("/") > 1
+        and _RUN_FILE.fullmatch(dataset_file.path) is None
+        for dataset_file in listed
+    )
+
+
 #: The command's exit when the store holds no index for the tree asked about.
 EXIT_NO_TREE: Final = 2
 

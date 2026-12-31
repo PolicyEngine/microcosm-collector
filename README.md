@@ -2537,7 +2537,10 @@ Python. Without `--kind` it covers both kinds, or only releases for NZ.
   leave it out until the folder returns. A staging repo with no run and no
   staged bundle gets an index with no records, when the store holds none for its
   country, so a reader can tell it from one the command never read; one that holds
-  any gets its index with the first copy. A file over 64 MiB is named in the run's
+  any gets its index with the first copy. A folder under `runs/` or `staged/`
+  whose name is no run ID, `latest` included, may hold a run or a bundle, so it
+  keeps the index with no records from being stored until it is removed or
+  renamed. A file over 64 MiB is named in the run's
   record instead of being copied. The copies hold what the files say. The job works out no status of its own: an unfinished
   run's status comes from telemetry when a page is requested.
 - **Trees of staging runs.** A run with calibration diagnostics has a tree,
