@@ -2949,6 +2949,27 @@ def test_an_unread_run_list_leaves_the_empty_index_unstored() -> None:
     assert published_requests(reconciliation) == []
 
 
+@pytest.mark.parametrize(
+    ("folder", "results"),
+    [
+        ("runs/latest", ["unbuildable"]),
+        ("staged/latest", ["unbuildable"]),
+        ("runs/be test", []),
+        ("staged/_be-test", []),
+    ],
+)
+def test_a_folder_with_an_unusable_name_leaves_the_empty_index_unstored(
+    folder: str, results: list[str]
+) -> None:
+    # It may hold a run or a bundle, so the staging repo is not known to be empty.
+    reconciliation = be_staging_reconciliation({f"{folder}/run_manifest.json": b"{}"})
+
+    outcomes = reconciliation.run(country="be", kinds=["staging"])
+
+    assert [outcome.outcome for outcome in outcomes] == results
+    assert published_requests(reconciliation) == []
+
+
 def test_a_stored_index_is_not_written_again_when_nothing_changed() -> None:
     reconciliation = be_staging_reconciliation({})
     reconciliation.run(country="be", kinds=["staging"])
@@ -2979,6 +3000,7 @@ def test_an_empty_index_that_can_t_be_stored_leaves_the_run_incomplete() -> None
     assert (outcome.source_id, outcome.outcome) == (None, "error")
     assert outcome.hf_repo == BE_STAGING
     assert outcome.incomplete is True
+    assert outcome.reason.startswith("An index with no records could not be stored: ")
 
 
 @pytest.mark.parametrize("folder", ["runs", "staged"])
