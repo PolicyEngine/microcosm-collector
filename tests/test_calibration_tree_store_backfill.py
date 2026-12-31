@@ -206,7 +206,7 @@ def test_older_staging_runs_are_covered_by_the_reconcile_code_per_country(
     run(monkeypatch, steps)
 
     given = steps.given["staging"]
-    assert [options["country"] for options in given] == ["us", "uk"]
+    assert [options["country"] for options in given] == ["us", "uk", "be"]
     for options in given:
         assert list(options["kinds"]) == ["staging"]
         assert options["include_older_runs"] is True
@@ -256,7 +256,12 @@ def test_a_staging_only_run_stores_no_releases_json(
 
     run(monkeypatch, steps, kinds=["staging"])
 
-    assert steps.events == ["staging runs us", "staging runs uk", "source files"]
+    assert steps.events == [
+        "staging runs us",
+        "staging runs uk",
+        "staging runs be",
+        "source files",
+    ]
 
 
 def test_a_dry_run_is_passed_to_every_step(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -320,10 +325,11 @@ def test_no_staging_country_starts_after_the_time_limit(
     assert [options["country"] for options in steps.given["staging"]] == ["us"]
     staging = [outcome for outcome in outcomes if isinstance(outcome, ReconcileOutcome)]
     assert [(outcome.country, outcome.outcome) for outcome in staging] == [
-        ("uk", "deferred")
+        ("uk", "deferred"),
+        ("be", "deferred"),
     ]
-    assert staging[0].incomplete is True
-    assert staging[0].reason
+    assert all(outcome.incomplete is True for outcome in staging)
+    assert all(outcome.reason for outcome in staging)
     # The copy step still runs, and defers each build itself.
     assert steps.given["source_files"][0]["time_limit_seconds"] == 0
 
@@ -340,9 +346,10 @@ def test_a_staging_country_starts_only_with_time_left_for_its_lock_wait(
     assert [options["country"] for options in steps.given["staging"]] == ["us"]
     staging = [outcome for outcome in outcomes if isinstance(outcome, ReconcileOutcome)]
     assert [(outcome.country, outcome.outcome) for outcome in staging] == [
-        ("uk", "deferred")
+        ("uk", "deferred"),
+        ("be", "deferred"),
     ]
-    assert "lock" in staging[0].reason
+    assert all("lock" in outcome.reason for outcome in staging)
     assert steps.given["source_files"][0]["time_limit_seconds"] == (
         TIME_LIMIT - 21 * MINUTE
     )
@@ -355,7 +362,8 @@ def test_a_dry_run_covers_every_staging_country_whatever_the_time(
 
     run(monkeypatch, steps, dry_run=True)
 
-    assert [options["country"] for options in steps.given["staging"]] == ["us", "uk"]
+    given = steps.given["staging"]
+    assert [options["country"] for options in given] == ["us", "uk", "be"]
 
 
 # Failures -----------------------------------------------------------------------
@@ -406,7 +414,7 @@ def test_a_staging_step_that_stops_is_an_error_for_its_country_and_it_goes_on(
     ]
     assert staging[1].incomplete is True
     assert "The listing stopped." in staging[1].reason
-    assert steps.events[-2:] == ["staging runs uk", "source files"]
+    assert steps.events[-3:] == ["staging runs uk", "staging runs be", "source files"]
 
 
 # The summary and the documents --------------------------------------------------

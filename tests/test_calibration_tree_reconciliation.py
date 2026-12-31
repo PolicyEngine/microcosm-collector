@@ -2924,6 +2924,31 @@ def test_a_staging_repo_with_nothing_to_copy_gets_an_empty_index() -> None:
     assert published_requests(reconciliation) == [empty_index_request(reconciliation)]
 
 
+def test_a_staging_repo_with_only_other_folders_gets_an_empty_index() -> None:
+    # The folder under runs/ holds no run documents, so there is no run to copy.
+    reconciliation = be_staging_reconciliation({"runs/notes/readme.txt": b"notes"})
+
+    [outcome] = reconciliation.run(country="be", kinds=["staging"])
+
+    assert (outcome.source_id, outcome.outcome) == ("notes", "not_a_run")
+    assert published_requests(reconciliation) == [empty_index_request(reconciliation)]
+
+
+def test_an_unread_run_list_leaves_the_empty_index_unstored() -> None:
+    # While runs.json can't be read, a folder without a run manifest may be a run.
+    reconciliation = be_staging_reconciliation(
+        {"runs/notes/readme.txt": b"notes", **schema_1_index({"notes": "passed"})}
+    )
+    dataset = reconciliation.hugging_face.datasets[BE_STAGING]
+    dataset.file_answers["runs.json"] = (503, None)
+
+    [outcome] = reconciliation.run(country="be", kinds=["staging"])
+
+    assert (outcome.source_id, outcome.outcome) == ("notes", "error")
+    assert outcome.incomplete is True
+    assert published_requests(reconciliation) == []
+
+
 def test_a_stored_index_is_not_written_again_when_nothing_changed() -> None:
     reconciliation = be_staging_reconciliation({})
     reconciliation.run(country="be", kinds=["staging"])

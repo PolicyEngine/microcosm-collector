@@ -533,7 +533,8 @@ test("the command prints the country's index, an empty one while there is none",
     console.log = log;
   }
 
-  expect(JSON.parse(printed[0]).runs).toEqual({});
+  // The collector reads a null updatedAt as a store without an index.
+  expect(JSON.parse(printed[0])).toMatchObject({ runs: {}, stagedBundles: {}, updatedAt: null });
   expect(store.puts).toEqual([]);
 });
 
