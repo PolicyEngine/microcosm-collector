@@ -2534,7 +2534,7 @@ Python. Without `--kind` it covers both kinds, or only releases for NZ.
   Face request. Runs are stored ten at a time, and no batch starts after 40
   minutes, so a later execution carries on from what is stored. A run whose
   folder has gone from the listing is marked removed, and the package's readers
-  leave it out until the folder returns. A staging repo with no run folder and no
+  leave it out until the folder returns. A staging repo with no run and no
   staged bundle gets an index with no records, when the store holds none for its
   country, so a reader can tell it from one the command never read; one that holds
   any gets its index with the first copy. A file over 64 MiB is named in the run's

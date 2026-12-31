@@ -91,6 +91,11 @@ Python:
   in its own record, so it is looked at again only when its folder changes, and
   a bundle whose folder is gone is marked removed.
 
+  A staging repo with no run and no staged bundle gets an index with no
+  records when the store holds none for its country, so its readers can tell it
+  from a repo this command never read. One that holds any gets its index with
+  the first copy, and until then has none. A dry run stores no index.
+
 A build whose folder (``releases/<release>/<build>`` or ``staged/<run>``) a
 ``queued`` or ``processing`` ``calibration-diagnostics`` submission holds is
 ``submission_in_progress``: the submission builds it. A submission that
@@ -933,10 +938,6 @@ class _Reconciliation:
         bundle_folders = staging_run_files.staged_bundle_folders(listed)
         self.removed_run_ids = _removed(copied_runs, folders)
         self.removed_bundle_ids = _removed(copied.staged_bundles, bundle_folders)
-        # An index with no records tells its readers that the staging repo holds
-        # nothing. A run or bundle there gets the index with its first copy, so
-        # one that could not be copied is never reported as absent.
-        self.index_missing = not (copied.stored or folders or bundle_folders)
         # A schema-1 runs.json makes a folder without a run manifest a run,
         # and only such a folder needs it.
         index: dict[str, Mapping[str, Any]] | None = None
@@ -993,6 +994,15 @@ class _Reconciliation:
                     index_row=None if index is None else index.get(run_id),
                 )
             )
+        # An index with no records tells its readers that the staging repo holds
+        # nothing. A run or bundle there gets the index with its first copy, so
+        # one that could not be read or copied is never reported as absent.
+        self.index_missing = not (
+            copied.stored
+            or runs
+            or bundle_folders
+            or any(outcome.outcome != "not_a_run" for outcome in finished)
+        )
         try:
             older_run_ids = self.runs_left_to_the_backfill(
                 repo, head, runs, copied_runs
